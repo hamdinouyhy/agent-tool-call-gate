@@ -14,32 +14,53 @@ from typing import Any
 
 from .audit import AuditLog
 from .models import Decision, ToolCall
-from .policy import Policy
+from .policy import Policy, prefilter_passes
 from .redact import redact, sanitise
 from .risk import score
 
 
 def _valid_arguments(arguments: dict) -> bool:
     active = set()
+    budget = [0]
+
+    def charge(size: int) -> bool:
+        # Estimated serialised size. The estimate is exact for plain JSON
+        # and a lower bound when strings need escaping, so aborting above
+        # the limit never rejects a legitimate input. Charging as the
+        # traversal goes keeps a shared structure from expanding first and
+        # being measured afterwards.
+        budget[0] += size
+        return budget[0] <= 65536
 
     def check(value: Any, depth: int) -> bool:
         if depth > 10:
             return False
-        if value is None or type(value) in (bool, int):
-            return True
+        if value is None:
+            return charge(4)
+        if type(value) is bool:
+            return charge(4)
+        if type(value) is int:
+            return charge(len(str(value)))
         if type(value) is float:
-            return math.isfinite(value)
+            return math.isfinite(value) and charge(len(repr(value)))
         if type(value) is str:
-            return len(value.encode("utf-8")) <= 8192
+            size = len(value.encode("utf-8"))
+            return size <= 8192 and charge(size + 2)
         if type(value) not in (dict, list) or id(value) in active:
             return False
         active.add(id(value))
         if isinstance(value, dict):
+            if not charge(2 + len(value) + max(0, len(value) - 1)):
+                active.remove(id(value))
+                return False
             ok = all(
                 type(key) is str and check(key, depth + 1) and check(child, depth + 1)
                 for key, child in value.items()
             )
         else:
+            if not charge(2 + max(0, len(value) - 1)):
+                active.remove(id(value))
+                return False
             ok = all(check(child, depth + 1) for child in value)
         active.remove(id(value))
         return ok
@@ -93,6 +114,11 @@ def _valid_timestamp(value: Any) -> bool:
 def _safe_name(value: Any, policy: Policy) -> str:
     if type(value) is not str:
         return "invalid"
+    if len(value) > 256:
+        # Never regex-scan an overlong identifier: the scan itself is the
+        # slow part, and the value is rejected either way. The stored value
+        # is the fixed token "invalid", so no part of it can leak.
+        return "invalid"
     return sanitise(value, policy).encode("utf-8", errors="replace").decode("utf-8")
 
 
@@ -118,14 +144,16 @@ def _credential_match(
     def walk(item: Any, path: list[str], node: Any):
         if isinstance(item, str):
             for pattern in policy.credentials:
-                if pattern.compiled.search(item):
+                if prefilter_passes(pattern, item) and pattern.compiled.search(item):
                     return pattern.name, ".".join(path)
         elif isinstance(item, dict):
             props = node.get("properties", {}) if isinstance(node, dict) else {}
             for key, child in item.items():
                 if isinstance(key, str):
                     for pattern in policy.credentials:
-                        if pattern.compiled.search(key):
+                        if prefilter_passes(pattern, key) and pattern.compiled.search(
+                            key
+                        ):
                             # The key text never enters the reason: report
                             # the parent path, not the secret key itself.
                             return pattern.name, ".".join(path)
@@ -336,7 +364,12 @@ class Gate:
     def resolve(self, call_id: str, approved: bool, approver: str) -> str:
         if call_id not in self._pending:
             raise ValueError("call is not pending")
-        if type(approved) is not bool or not isinstance(approver, str) or not approver:
+        if (
+            type(approved) is not bool
+            or not isinstance(approver, str)
+            or not approver
+            or len(approver) > 256
+        ):
             raise ValueError("invalid resolution")
         decision = self._pending[call_id]
         cost = decision.cost

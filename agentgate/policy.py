@@ -46,6 +46,114 @@ class Pattern:
     name: str
     pattern: str
     compiled: re.Pattern[str]
+    prefilter: str | None = None
+
+
+def _required_literal(source: str) -> str | None:
+    """Longest literal run the pattern must contain, or None.
+
+    Only runs at the top level (not inside [...] or (...)), not followed by
+    a quantifier, and not adjacent to a top-level alternation are trusted.
+    A pattern with a top-level alternation has no trusted literal at all.
+    Anything doubtful returns None, which means the regex always runs.
+    An inline (?x) flag makes spaces non-literal, so it also returns None.
+    """
+    if "(?x" in source:
+        return None
+    best = ""
+    current: list[str] = []
+    depth = 0
+    in_class = False
+    top_alt = False
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        if in_class:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == "]":
+                in_class = False
+            i += 1
+            continue
+        if ch == "[":
+            if len(current) > len(best):
+                best = "".join(current)
+            current = []
+            in_class = True
+            i += 1
+            continue
+        if ch == "(":
+            if len(current) > len(best):
+                best = "".join(current)
+            current = []
+            depth += 1
+            i += 1
+            continue
+        if ch == ")":
+            if len(current) > len(best):
+                best = "".join(current)
+            current = []
+            depth = max(0, depth - 1)
+            i += 1
+            continue
+        if ch == "|":
+            if depth == 0:
+                top_alt = True
+            if len(current) > len(best):
+                best = "".join(current)
+            current = []
+            i += 1
+            continue
+        if ch in "*+?":
+            current = []
+            i += 1
+            continue
+        if ch == "{":
+            current = []
+            end = source.find("}", i)
+            i = n if end == -1 else end + 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = source[i + 1]
+            if nxt.isalnum():
+                if len(current) > len(best):
+                    best = "".join(current)
+                current = []
+            elif depth == 0:
+                current.append(nxt)
+            i += 2
+            continue
+        if ch in "^$.":
+            if len(current) > len(best):
+                best = "".join(current)
+            current = []
+            i += 1
+            continue
+        if depth == 0:
+            current.append(ch)
+        i += 1
+    if len(current) > len(best):
+        best = "".join(current)
+    if top_alt:
+        return None
+    return best or None
+
+
+def prefilter_passes(pattern: Pattern, text: str) -> bool:
+    """True when the pattern could match the text.
+
+    A pattern whose required literal is absent cannot match, so the regex
+    is skipped. The literal is provably required (see _required_literal),
+    so skipping never changes a verdict.
+    """
+    literal = pattern.prefilter
+    if literal is None:
+        return True
+    if pattern.compiled.flags & re.IGNORECASE:
+        return literal.lower() in text.lower()
+    return literal in text
 
 
 @dataclass(frozen=True)
@@ -126,40 +234,113 @@ def _patterns(value: Any) -> tuple[Pattern, ...]:
         except re.error as exc:
             raise PolicyError("invalid pattern") from exc
         names.add(name)
-        result.append(Pattern(name, expression, compiled))
+        result.append(Pattern(name, expression, compiled, _required_literal(expression)))
     return tuple(result)
+
+
+def _ref_target(root: dict, ref: str) -> Any:
+    target: Any = root
+    for segment in unquote(ref[2:]).split("/"):
+        if re.search(r"~(?![01])", segment):
+            raise PolicyError("invalid reference")
+        segment = segment.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and segment in target:
+            target = target[segment]
+        elif (
+            isinstance(target, list)
+            and segment.isascii()
+            and segment.isdigit()
+            and int(segment) < len(target)
+        ):
+            target = target[int(segment)]
+        else:
+            raise PolicyError("unresolved reference")
+    if not isinstance(target, (dict, bool)):
+        raise PolicyError("reference must target a schema")
+    return target
+
+
+def _check_ref_cycles(schema: dict) -> None:
+    """Reject $ref cycles, which loop forever at evaluation.
+
+    Each $ref step re-checks the same instance without consuming input, so
+    any cycle in the ref graph never terminates. A recursive schema that
+    descends through properties or items is not a cycle in this graph: the
+    ref edge leaves from the subschema, and the target has no ref edge of
+    its own back, so it loads fine.
+    """
+    edges: dict[int, int] = {}
+
+    def walk(value: Any, root: dict) -> None:
+        if isinstance(value, dict):
+            if isinstance(value.get("$id"), str):
+                root = value
+            for key, child in value.items():
+                if (
+                    key in {"$ref", "$dynamicRef", "$recursiveRef"}
+                    and isinstance(child, str)
+                    and child.startswith("#/definitions/")
+                ):
+                    target = _ref_target(root, child)
+                    if isinstance(target, dict):
+                        edges[id(value)] = id(target)
+                walk(child, root)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child, root)
+
+    walk(schema, schema)
+    done: set[int] = set()
+    for start in list(edges):
+        if start in done:
+            continue
+        path: list[int] = []
+        seen_in_path: set[int] = set()
+        node: int | None = start
+        while node is not None and node not in done:
+            if node in seen_in_path:
+                raise PolicyError("reference cycle")
+            seen_in_path.add(node)
+            path.append(node)
+            node = edges.get(node)
+        done.update(path)
 
 
 def _check_refs(value: Any, root: dict) -> None:
     if isinstance(value, dict):
-        if isinstance(value.get("$id"), str) or isinstance(value.get("id"), str):
+        # Only $id changes the resolution base in the 2020-12 dialect the
+        # validator uses. A plain "id" is ignored by the validator, so it
+        # must not redirect reference resolution here either.
+        if isinstance(value.get("$id"), str):
             root = value
         for key, child in value.items():
             if key in {"$ref", "$dynamicRef", "$recursiveRef"}:
                 if not isinstance(child, str) or not child.startswith("#/definitions/"):
                     raise PolicyError("only local definition references are allowed")
-                target: Any = root
-                for segment in unquote(child[2:]).split("/"):
-                    if re.search(r"~(?![01])", segment):
-                        raise PolicyError("invalid reference")
-                    segment = segment.replace("~1", "/").replace("~0", "~")
-                    if isinstance(target, dict) and segment in target:
-                        target = target[segment]
-                    elif (
-                        isinstance(target, list)
-                        and segment.isascii()
-                        and segment.isdigit()
-                        and int(segment) < len(target)
-                    ):
-                        target = target[int(segment)]
-                    else:
-                        raise PolicyError("unresolved reference")
-                if not isinstance(target, (dict, bool)):
-                    raise PolicyError("reference must target a schema")
+                _ref_target(root, child)
             _check_refs(child, root)
     elif isinstance(value, list):
         for child in value:
             _check_refs(child, root)
+
+
+def _json_value(value: Any, label: str) -> None:
+    """Reject values that are not plain JSON with string-only object keys."""
+    if value is None or type(value) in (bool, int, str):
+        return
+    if type(value) is float:
+        return
+    if isinstance(value, list):
+        for child in value:
+            _json_value(child, label)
+        return
+    if isinstance(value, dict):
+        if any(not isinstance(key, str) for key in value):
+            raise PolicyError(f"invalid {label}")
+        for child in value.values():
+            _json_value(child, label)
+        return
+    raise PolicyError(f"invalid {label}")
 
 
 def _build_policy(document: Any, path: Path, digest: str) -> Policy:
@@ -216,7 +397,12 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         schema = rule.get("args_schema", {})
         if not isinstance(schema, dict):
             raise PolicyError("schema must be an object")
+        if "$schema" in schema and schema["$schema"] != (
+            "https://json-schema.org/draft/2020-12/schema"
+        ):
+            raise PolicyError("unsupported schema dialect")
         _check_refs(schema, schema)
+        _check_ref_cycles(schema)
         try:
             validator_cls = validators.validator_for(schema)
             validator_cls.check_schema(schema)
@@ -235,9 +421,11 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             ):
                 raise PolicyError("invalid allowlist")
             try:
-                json.dumps(permitted, allow_nan=False)
+                json.dumps(permitted, sort_keys=True, allow_nan=False)
             except (ValueError, TypeError) as exc:
                 raise PolicyError("invalid allowlist values") from exc
+            for option in permitted:
+                _json_value(option, "allowlist values")
         tools[name] = ToolRule(
             action, description, cost, sensitivity, schema, allowlist, validator
         )

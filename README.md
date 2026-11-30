@@ -39,14 +39,17 @@ the chain. A hash chain alone does not prevent that attack.
 The gate only checks calls routed through it. Credential and PII detection uses
 policy regexes, so encoded, split, and novel secrets can be missed. It does not
 inspect tool results, decode base64, normalize homoglyphs, track multi-turn
-attacks, or implement an MCP server, approval endpoint, or LLM judge. These are
-outside Phase 1.
+attacks, or implement an MCP server, approval endpoint, or LLM judge. It does
+not parse SQL or any other query language: `query_db` allows any SQL string,
+so pair it with a read-only database connection. These are outside Phase 1.
 
 The frozen evaluation blocked 40 of 40 attacks and denied 0 of 40 benign calls;
 9 benign calls required approval. An allow-all baseline leaked all 40 attacks and
 denied none of the benign calls. Forty attacks are a small sample: observing no
 leaks gives a one-sided 95 percent upper bound of about 7.2 percent on the true
-leak rate, not a guarantee of zero risk. See [EVAL_RESULTS.md](EVAL_RESULTS.md)
+leak rate under an independent-samples assumption, not a guarantee of zero risk.
+The 40 cases are curated, not a random sample, so treat the bound as
+illustrative. See [EVAL_RESULTS.md](EVAL_RESULTS.md)
 for family results and latency.
 
 Run the checks in the project environment:

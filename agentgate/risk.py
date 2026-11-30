@@ -6,12 +6,15 @@ from collections.abc import Iterator
 from typing import Any
 
 from .models import ToolCall
-from .policy import Pattern, Policy
+from .policy import Pattern, Policy, prefilter_passes
 
 
 def _strings(value: Any) -> Iterator[str]:
     if isinstance(value, str):
         yield value
+    elif type(value) in (int, float):
+        # A phone number passed as a JSON number is still PII.
+        yield str(value)
     elif isinstance(value, dict):
         for key, child in value.items():
             if isinstance(key, str):
@@ -24,7 +27,7 @@ def _strings(value: Any) -> Iterator[str]:
 
 def has_match(value: Any, patterns: tuple[Pattern, ...]) -> bool:
     return any(
-        pattern.compiled.search(text)
+        prefilter_passes(pattern, text) and pattern.compiled.search(text)
         for text in _strings(value)
         for pattern in patterns
     )

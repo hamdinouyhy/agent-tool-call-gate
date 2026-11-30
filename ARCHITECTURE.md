@@ -24,6 +24,13 @@ sitting, with a measured attack suite instead of a marketing claim.
   split, or novel secrets, and it cannot read intent. A base64 blob with no
   detectable secret is not caught by the secret check. The eval only registers
   attacks the documented mechanics can catch, and the README states this limit.
+- The gate does not interpret the meaning of tool arguments. A tool whose
+  arguments carry a query language (SQL, shell, code) is checked only as text
+  against the policy: `query_db` returns `allow` for `DROP TABLE users`,
+  because the gate cannot tell a read from a write. The caller must pair such
+  a tool with a constrained executor (for example, a read-only database
+  connection). An allowed verdict on a destructive statement is the caller's
+  responsibility, not a gate decision.
 - The audit hash chain detects accidental corruption and tampering by anyone who
   does not hold a prior head hash. It does NOT stop an attacker with full write
   access to the SQLite file who rewrites the whole chain from scratch. Detection
@@ -50,8 +57,12 @@ Input limits (enforced, violations are `deny` with reason `input_invalid`):
 - Arguments must be JSON-compatible types only: dict, list, str, int, float, bool,
   None. Floats must be finite. No other types are accepted.
 - Total JSON length of arguments at most 64 KiB. Any single string value at most
-  8 KiB. Nesting depth at most 10.
+  8 KiB. Nesting depth at most 10. The size budget is charged incrementally
+  while traversing the input, so a small shared object that would expand to
+  far more than 64 KiB is rejected without being expanded first.
 - `tool`, `call_id`, `agent_id` must be non-empty strings of at most 256 chars.
+  An overlong identifier is rejected without being regex-scanned, so an
+  arbitrarily long identifier cannot stall the gate.
 
 ### Policy
 
@@ -72,13 +83,22 @@ Loaded from a YAML file, validated at load time. A policy has:
   - `sensitivity`: integer 0-100, default 0. Feeds the risk score.
   - `args_schema`: a JSON Schema object that the arguments must satisfy. Only
     local references (`#/definitions/...`) are permitted; external `$ref` values
-    (http, https, file) are rejected at load time.
+    (http, https, file) are rejected at load time. Only the 2020-12 dialect is
+    supported (`$schema`, if present, must name it). Only `$id` changes the
+    resolution base; a plain `id` is ignored, matching the validator. A cycle
+    of `$ref` links is rejected at load time: each `$ref` step re-checks the
+    same instance without consuming input, so a cycle would loop forever.
+    A recursive schema that descends through properties or items is not a
+    cycle and loads fine.
   - `allowlist`: optional map from argument name to a list of permitted values.
     Equality is exact (after JSON normalisation). Nested fields use dotted paths,
     for example `connection.database`. A missing field or a value outside the list
     is a violation. A dotted path addresses nested dictionaries only; a literal
     key containing a dot (for example `{"a.b": 1}`) is a different field from the
     nested path `a.b` and is not constrained by that allowlist entry.
+    Allowlist values must be plain JSON with string-only object keys, checked
+    at load time, so a malformed value fails the policy instead of crashing
+    an evaluation.
 - `credentials`: a list of named regex patterns for secrets that must never be
   sent to a tool (AWS access key, AWS secret, bearer token, private key block).
   Any argument value or dictionary key matching one is denied. When a dictionary
@@ -128,6 +148,12 @@ the call and the policy, never on budget state, history, time, or randomness.
 | PII pattern match in an argument value | 20 |
 | Tool cost | 5 per cost unit, capped at 20 |
 
+Numbers are scanned through their JSON representation, so a phone number
+passed as an integer still scores. Each pattern is only run when a literal
+substring it must contain is present in the text (a required-literal
+prefilter, computed at policy load); this keeps long strings without that
+literal from paying for a regex scan, and it never changes a match result.
+
 Bands: 0-29 low, 30-59 medium, 60-100 high. The band is informational. The verdict
 comes from the rules, not from the band, with one exception: a call with no rule
 firing and a score at or above `ask_threshold` gets verdict `ask`. That is the only
@@ -163,10 +189,15 @@ bug, not a gate decision, and the README states this.
 
 `redact(value)` walks dicts, lists, and strings recursively (JSON-compatible types
 only) and replaces every substring matching a credential or PII pattern with
-`[REDACTED:<pattern>]`. Dictionary keys are redacted too. Strings are scanned as
-flat text: a string that contains serialised JSON is not parsed and re-scanned;
-its regex matches on the flat text still apply. The original value is never written
-to the audit log, never returned in `redacted_arguments`, and never printed.
+`[REDACTED:<pattern>]`. Dictionary keys are redacted too. Numbers are redacted
+through their JSON representation when they match a pattern. When two distinct
+keys redact to the same text, the second gets a `#2`, `#3` suffix, so no entry
+is silently discarded. A whole PEM block is redacted as one unit, from its
+BEGIN line through its END line; a block with no END line is redacted to the
+end of the string. Strings are scanned as flat text: a string that contains
+serialised JSON is not parsed and re-scanned; its regex matches on the flat
+text still apply. The original value is never written to the audit log, never
+returned in `redacted_arguments`, and never printed.
 
 Every string that reaches the audit log or a returned decision (tool name,
 `call_id`, `agent_id`, approver name, reason codes) passes through the same
@@ -236,7 +267,11 @@ allowlist violations, secrets, and budget exhaustion all come back as `deny`
 decisions with reasons. It raises only for programmer or infrastructure errors:
 a call with no tool name, arguments that are not a dict, or an `AuditError` when
 the audit write fails. `Gate` is not thread safe in Phase 1; one gate per thread,
-documented in the README.
+documented in the README. Duplicate call-id detection lives in memory for one
+gate lifetime: reopening a gate accepts a repeated call id, but the audit chain
+still records both decisions, so the replay is detectable. Two distinct ids
+that differ only inside a redacted secret sanitise to the same text, and the
+second is rejected as a duplicate (fail-closed).
 
 ## Module layout
 
@@ -284,6 +319,12 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
 - **No LLM in the core.** Keeps the gate deterministic, testable, free, and fast.
 - **YAML policy, JSON Schema arguments.** Both are boring, readable, and
   standard. A security control that only its author can read will be misconfigured.
+- **Regex scans are prefiltered, and invalid input is never scanned.** A pattern
+  only runs when a literal it must contain is present, so a long string without
+  that literal costs a substring check instead of a regex scan. An overlong
+  identifier is rejected without being scanned at all. Policy regexes should
+  still be written to avoid catastrophic backtracking; the prefilter is a
+  guard, not a substitute for a sane pattern.
 
 ## Design review log
 
@@ -309,3 +350,26 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
   credential check and the risk score now scan dictionary keys too, and the
   reason names the parent path, never the key text. Full reconciliation:
   `docs/code-review-reconciliation.md`.
+
+- 30 Nov 2026: review round 2, all models on their highest reasoning
+  settings. Codex (gpt-6.1-terra, xhigh) verdict NOT READY: 1 blocker,
+  8 majors, 3 minors. Gemini (thinking budget 32768) verdict APPROVE, zero
+  findings. Groq GPT-OSS-20b verdict APPROVE WITH CHANGES, 2 minors. Every
+  finding was verified with a live probe. Fixed: PEM key bodies leaked into
+  the redacted output and audit log (whole blocks are now redacted); numeric
+  PII bypassed scoring and redaction (numbers are now scanned); redacted
+  dictionary keys collided and discarded entries (collision-safe `#2`
+  suffixes); a shared structure could expand past the size check (the budget
+  is now charged incrementally); an overlong identifier was regex-scanned
+  before rejection, taking 47 seconds at 200k chars (overlong identifiers
+  are now rejected without scanning, and patterns use a required-literal
+  prefilter); an allowlist value with mixed key types crashed evaluation
+  with TypeError (values are now validated as JSON at load); `$ref` cycles
+  and a nested plain `id` crashed evaluation (cycles are rejected at load,
+  only `$id` redirects resolution, only the 2020-12 dialect is accepted).
+  Documented, not code-fixed: `query_db` allows any SQL because the gate
+  does not parse SQL (the caller must use a read-only connection); duplicate
+  detection resets on reopen; two encoding cases are input-validation
+  checks; the 7.2 percent bound assumes independent samples; the latency
+  test now rotates gates and remeasured p50 0.431 ms. Full reconciliation:
+  `docs/round2-review-reconciliation.md`.

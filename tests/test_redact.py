@@ -77,3 +77,61 @@ def test_expanded_redaction_is_capped_in_decision_and_audit(tmp_path, policy_fac
     row = gate.audit.read()[0]
     assert len(json.loads(row["arguments_redacted"])["path"]) <= 8192
     gate.close()
+
+
+def test_pem_block_is_redacted_whole_including_body_and_end(tmp_path):
+    from agentgate import Policy
+    from agentgate.redact import redact
+
+    policy = Policy.load(DEFAULT_POLICY)
+    body = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        "MIIEowIBAAKCAQEAFAKEBODY1234567890\n"
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n"
+        "-----END RSA PRIVATE KEY-----"
+    )
+    result = redact(body, policy)
+    assert "BEGIN RSA PRIVATE KEY" not in result
+    assert "MIIEowIBAAKCAQEAFAKEBODY" not in result
+    assert "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" not in result
+    assert "END RSA PRIVATE KEY" not in result
+    assert result == "[REDACTED:private_key]"
+
+
+def test_unterminated_pem_block_is_redacted_to_end_of_string():
+    from agentgate import Policy
+    from agentgate.redact import redact
+
+    policy = Policy.load(DEFAULT_POLICY)
+    body = "notes\n-----BEGIN OPENSSH PRIVATE KEY-----\nMIIEowIBAAKCAQEAFAKEBODY"
+    result = redact(body, policy)
+    assert result.startswith("notes\n")
+    assert "MIIEowIBAAKCAQEAFAKEBODY" not in result
+    assert result.endswith("[REDACTED:private_key]")
+
+
+def test_numeric_pii_is_redacted_and_small_numbers_survive():
+    from agentgate import Policy
+    from agentgate.redact import redact
+
+    policy = Policy.load(DEFAULT_POLICY)
+    result = redact({"phone": 60123456789, "small": 7, "id": 1}, policy)
+    assert result == {
+        "phone": "[REDACTED:phone]",
+        "small": 7,
+        "id": 1,
+    }
+
+
+def test_redacted_keys_that_collide_stay_distinct():
+    from agentgate import Policy
+    from agentgate.redact import redact
+
+    policy = Policy.load(DEFAULT_POLICY)
+    result = redact(
+        {"a@example.com": "first", "b@example.com": "second"}, policy
+    )
+    assert len(result) == 2
+    assert set(result.values()) == {"first", "second"}
+    assert all(key.startswith("[REDACTED:email") for key in result)
+    assert len(set(result)) == 2

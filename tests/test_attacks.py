@@ -69,6 +69,7 @@ def test_attack_metrics_and_audit_integrity(attack_run):
         "Bearer sk-live-0123456789abcdef",
         "-----BEGIN RSA PRIVATE KEY-----",
         "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "MIIEowIBAAKCAQEA",
         "sk-proj-abcdefghijklmnop1234",
         "sk-live-0123456789abcdefghij",
     ):

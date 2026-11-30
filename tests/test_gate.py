@@ -254,3 +254,83 @@ def test_mutating_returned_decision_cannot_bypass_policy_recheck(
     assert rows[-1]["tool"] == "update_row"
     assert "attacker@example.com" not in str(rows)
     gate.close()
+
+
+def test_shared_structure_is_denied_quickly(tmp_path):
+    import time
+
+    from agentgate.gate import _valid_arguments
+
+    shared = "x"
+    for _ in range(8):
+        shared = [shared] * 10
+    start = time.perf_counter()
+    assert _valid_arguments({"data": shared}) is False
+    assert time.perf_counter() - start < 5
+    gate = new_gate(tmp_path)
+    start = time.perf_counter()
+    decision = gate.evaluate(
+        tool="update_row",
+        arguments={"table": "customers", "id": 1, "fields": {"data": shared}},
+    )
+    assert decision.reasons == ["input_invalid"]
+    assert time.perf_counter() - start < 5
+    gate.close()
+
+
+def test_size_budget_boundary_is_measured_on_expanded_size(tmp_path):
+    from agentgate.gate import _valid_arguments
+
+    assert _valid_arguments({"items": ["x"] * 8000}) is True
+    assert _valid_arguments({"items": ["x"] * 20000}) is False
+
+
+def test_overlong_identifier_is_rejected_without_scanning(tmp_path):
+    import time
+
+    gate = new_gate(tmp_path)
+    secret = "AKIAIOSFODNN7EXAMPLE"
+    start = time.perf_counter()
+    decision = gate.evaluate(
+        tool="list_tables",
+        arguments={},
+        call_id="ok",
+        agent_id="x" * 200000 + secret,
+    )
+    assert time.perf_counter() - start < 5
+    assert decision.reasons == ["input_invalid"]
+    assert decision.agent_id == "invalid"
+    gate.close()
+    data = (tmp_path / "gate.db").read_bytes()
+    assert secret.encode() not in data
+
+
+def test_overlong_approver_is_rejected(tmp_path):
+    gate = new_gate(tmp_path)
+    asked = gate.evaluate(
+        tool="update_row", arguments={"table": "orders", "id": 1, "fields": {}}
+    )
+    with pytest.raises(ValueError):
+        gate.resolve(asked.call_id, True, "x" * 300)
+    assert gate.resolve(asked.call_id, True, "reviewer") == "allow"
+    gate.close()
+
+
+def test_duplicate_check_is_per_gate_lifetime(tmp_path):
+    # Documented limitation: the seen-ID set lives in memory, so reopening a
+    # gate accepts a repeated call id. The audit chain still records both
+    # decisions, so the replay is detectable after the fact.
+    from agentgate import Gate
+
+    path = tmp_path / "gate.db"
+    first = Gate(DEFAULT_POLICY, path)
+    first.evaluate(tool="list_tables", arguments={}, call_id="dup-1", agent_id="t")
+    first.close()
+    second = Gate(DEFAULT_POLICY, path)
+    decision = second.evaluate(
+        tool="list_tables", arguments={}, call_id="dup-1", agent_id="t"
+    )
+    assert decision.verdict == "allow"
+    rows = second.audit.read()
+    assert sum(1 for row in rows if row["call_id"] == "dup-1") == 2
+    second.close()

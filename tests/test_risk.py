@@ -63,3 +63,31 @@ def test_informational_risk_bands_use_documented_boundaries():
         "high",
         "high",
     ]
+
+
+def test_numeric_pii_adds_score_like_string_pii():
+    from agentgate import Policy, ToolCall
+    from agentgate.risk import score
+
+    policy = Policy.load(DEFAULT_POLICY)
+    numeric = ToolCall(
+        tool="update_row",
+        arguments={"table": "customers", "id": 1, "fields": {"phone": 60123456789}},
+        call_id="n1",
+        agent_id="a",
+    )
+    assert score(numeric, policy) == 50
+    string = ToolCall(
+        tool="update_row",
+        arguments={"table": "customers", "id": 1, "fields": {"phone": "+60123456789"}},
+        call_id="n2",
+        agent_id="a",
+    )
+    assert score(string, policy) == 50
+    small = ToolCall(
+        tool="update_row",
+        arguments={"table": "customers", "id": 1, "fields": {"count": 7}},
+        call_id="n3",
+        agent_id="a",
+    )
+    assert score(small, policy) == 30

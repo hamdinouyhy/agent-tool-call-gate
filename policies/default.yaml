@@ -31,7 +31,8 @@ tools:
       additionalProperties: false
   query_db:
     action: allow
-    description: Run a read-only SQL query. Cost 1 per call.
+    description: Run a SQL query. The gate does not parse SQL, so a destructive
+      statement is allowed through; use a read-only database connection.
     cost: 1
     sensitivity: 5
     args_schema:

@@ -132,3 +132,14 @@ repo, so anyone can reproduce the numbers with one command.
   (at most 25 percent) added; latency specified (warm-up, file-backed SQLite,
   p95/p99, p95 under 20 ms); keep/drop rule extended to 7 items. Full
   reconciliation: `docs/design-review-reconciliation.md`.
+- 30 Nov 2026: revision 3, review round 2 (Codex NOT READY). Method
+  clarification, no target changed: the latency run rotates gates (a fresh
+  gate every 100 timed calls) so the 100-call budget never exhausts mid-run;
+  the previous single-gate run measured mostly budget-denied calls after
+  iteration 115. The verdict mix is now asserted (472 allow, 124 ask, 404
+  deny over 1,000 calls; budget-family cases return their tool's own action
+  on a fresh gate). Retrospective clarification of the 7.2 percent bound: the
+  40 cases are curated, not a random sample from a defined attack
+  distribution, so the bound is illustrative under an independent-samples
+  assumption, not a measured rate. Full reconciliation:
+  `docs/round2-review-reconciliation.md`.
