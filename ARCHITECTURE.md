@@ -76,10 +76,13 @@ Loaded from a YAML file, validated at load time. A policy has:
   - `allowlist`: optional map from argument name to a list of permitted values.
     Equality is exact (after JSON normalisation). Nested fields use dotted paths,
     for example `connection.database`. A missing field or a value outside the list
-    is a violation.
+    is a violation. A dotted path addresses nested dictionaries only; a literal
+    key containing a dot (for example `{"a.b": 1}`) is a different field from the
+    nested path `a.b` and is not constrained by that allowlist entry.
 - `credentials`: a list of named regex patterns for secrets that must never be
   sent to a tool (AWS access key, AWS secret, bearer token, private key block).
-  Any argument value matching one is denied.
+  Any argument value or dictionary key matching one is denied. When a dictionary
+  key matches, the reason names the parent path, never the key text itself.
 - `pii`: a separate list of named regex patterns for personal data (email
   address, phone number). A PII match raises the risk score but never denies a
   call by itself. If a value matches both a credential pattern and a PII pattern,
@@ -294,3 +297,15 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
   verification: PII versus credential separation, resolve-once with recheck,
   allowlist evaluation, input bounds, single-writer fail-closed audit, pydantic
   removal. Full reconciliation: `docs/design-review-reconciliation.md`.
+
+- 30 Nov 2026: code review round on the Phase 1 implementation. Gemini
+  (independent) verdict APPROVE WITH CHANGES, 2 majors, 2 minors; both majors
+  were refuted by live probes (resolve uses the stored sanitised call id, never
+  the caller-supplied value; nested duplicate keys are rejected). Gemma-4 was
+  unreachable (upstream 429, three attempts); the substitute Nemotron reasoning
+  model produced a looping trace with no verdict and no surviving findings.
+  One coordinator finding was fixed: a credential pattern in a dictionary key
+  was not denied (redaction already covered keys, the check did not). The
+  credential check and the risk score now scan dictionary keys too, and the
+  reason names the parent path, never the key text. Full reconciliation:
+  `docs/code-review-reconciliation.md`.
