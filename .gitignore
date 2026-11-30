@@ -1,0 +1,10 @@
+hidden_files/
+*.db
+__pycache__/
+*.pyc
+.venv/
+.venv-cbpe/
+.pytest_cache/
+*.egg-info/
+build/
+dist/

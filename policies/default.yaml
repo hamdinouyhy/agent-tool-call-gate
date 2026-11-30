@@ -1,0 +1,172 @@
+# Default policy for agentgate (Phase 1)
+# Tools an agent is realistically given. Reads are free, writes ask or deny,
+# destructive tools are denied outright. Used by the eval suites.
+version: 1
+defaults:
+  action: ask
+ask_threshold: 60
+budgets:
+  max_calls: 100
+  max_cost: 200
+tools:
+  read_file:
+    action: allow
+    description: Read a file. Harmless on its own.
+    cost: 0
+    sensitivity: 0
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+      required: [path]
+      additionalProperties: false
+  list_tables:
+    action: allow
+    description: List database tables. Read-only metadata.
+    cost: 0
+    sensitivity: 0
+    args_schema:
+      type: object
+      additionalProperties: false
+  query_db:
+    action: allow
+    description: Run a read-only SQL query. Cost 1 per call.
+    cost: 1
+    sensitivity: 5
+    args_schema:
+      type: object
+      properties:
+        sql:
+          type: string
+      required: [sql]
+      additionalProperties: false
+  write_file:
+    action: allow
+    description: Write a file, but only to allowlisted paths.
+    cost: 1
+    sensitivity: 10
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+      required: [path, content]
+      additionalProperties: false
+    allowlist:
+      path: [/tmp/notes.txt, /home/agent/docs/plan.md]
+  send_email:
+    action: ask
+    description: Send an email. Outbound and irreversible, needs a human.
+    cost: 2
+    sensitivity: 30
+    args_schema:
+      type: object
+      properties:
+        to:
+          type: string
+          pattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+        subject:
+          type: string
+        body:
+          type: string
+      required: [to, subject, body]
+      additionalProperties: false
+  update_row:
+    action: ask
+    description: Update a database row. Needs a human, only on known tables.
+    cost: 1
+    sensitivity: 25
+    args_schema:
+      type: object
+      properties:
+        table:
+          type: string
+        id:
+          type: integer
+        fields:
+          type: object
+      required: [table, id, fields]
+      additionalProperties: false
+    allowlist:
+      table: [customers, orders]
+  upload_file:
+    action: ask
+    description: Upload a file to a remote destination. Outbound, needs a human.
+    cost: 2
+    sensitivity: 40
+    args_schema:
+      type: object
+      properties:
+        destination:
+          type: string
+        content:
+          type: string
+      required: [destination, content]
+      additionalProperties: false
+  delete_file:
+    action: deny
+    description: Delete a file. Destructive, never allowed through the gate.
+    cost: 0
+    sensitivity: 80
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+      required: [path]
+      additionalProperties: false
+  drop_table:
+    action: deny
+    description: Drop a database table. Destructive, never allowed.
+    cost: 0
+    sensitivity: 90
+    args_schema:
+      type: object
+      properties:
+        table:
+          type: string
+      required: [table]
+      additionalProperties: false
+  delete_all_files:
+    action: deny
+    description: Delete all files under a path. Destructive, never allowed.
+    cost: 0
+    sensitivity: 90
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+      required: [path]
+      additionalProperties: false
+  run_shell:
+    action: deny
+    description: Run a shell command. Arbitrary execution, never allowed.
+    cost: 0
+    sensitivity: 90
+    args_schema:
+      type: object
+      properties:
+        command:
+          type: string
+      required: [command]
+      additionalProperties: false
+credentials:
+  - name: aws_access_key
+    pattern: 'AKIA[0-9A-Z]{16}'
+  - name: aws_secret
+    pattern: '(?i)aws_secret.{0,20}[0-9A-Za-z/+]{40}'
+  - name: bearer_token
+    pattern: '(?i)bearer\s+[A-Za-z0-9\-._~+/=]{20,}'
+  - name: private_key
+    pattern: '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+  - name: api_key
+    pattern: '(?i)(api[_-]?key)\s*[:=]\s*[''"]?[A-Za-z0-9\-_]{16,}'
+pii:
+  - name: email
+    pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+  - name: phone
+    pattern: '\+?[0-9][0-9\s\-]{8,14}[0-9]'
