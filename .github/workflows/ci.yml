@@ -20,5 +20,7 @@ jobs:
           pip install -r demo/requirements-demo.txt -r mcp_server/requirements-mcp.txt
       - name: Run tests
         run: python -m pytest -q
+      - name: Run fuzzer (CI budget)
+        run: python fuzz/run_fuzz.py --seed 20261202 --attacks 200 --benign 50 --max-seconds 20 --output /tmp/fuzz-results.json
       - name: Lint
-        run: ruff check agentgate tests
+        run: ruff check agentgate tests fuzz
