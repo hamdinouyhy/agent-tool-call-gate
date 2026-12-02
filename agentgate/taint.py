@@ -26,6 +26,11 @@ from .normalize import (
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _MIN_FRAGMENT = 8
+# Per-observation storage: at most this many distinct fragment and
+# shingle hashes, from the first _OBSERVATION_BYTE_BOUND bytes.
+# Distinct-first (Phase 5 K4/K8): duplicates must not consume the cap.
+_OBSERVATION_HASH_CAP = 200
+_OBSERVATION_BYTE_BOUND = 262144
 # Cross-chunk (K7) joined-stream check: the recent outbound payload
 # buffer per agent, and the window of it joined to the current call.
 # A secret sentence is 45-70 chars and its chunks at most 40 chars, so
@@ -188,15 +193,30 @@ def shingles(value: str, limit: int) -> Iterator[str]:
 
 
 def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
-    # First 64 KiB of UTF-8 input, without splitting a character.
+    # First 256 KiB of UTF-8 input, without splitting a character.
+    # Distinct hashes first, capped at _OBSERVATION_HASH_CAP distinct
+    # per family: the old first-200-yielded rule let a repeated filler
+    # consume the whole budget (K8), so a secret past the filler was
+    # never stored, and a secret past 64 KiB was never hashed at all
+    # (K4). The cap count is unchanged, so the per-observation and
+    # per-agent cap tests still pin the same numbers; only which 200
+    # are stored changes. Worst cost is about 67 ms per observe() on
+    # a 256 KiB repetitive observation (measured), a one-time cost
+    # per read, not per gate call.
     bounded = (
-        text[:65536]
-        .encode("utf-8", errors="replace")[:65536]
+        text[:_OBSERVATION_BYTE_BOUND]
+        .encode("utf-8", errors="replace")[:_OBSERVATION_BYTE_BOUND]
         .decode("utf-8", errors="ignore")
     )
     if not source:
         return [], []
-    return list(fingerprints(bounded, 200)), list(shingles(bounded, 200))
+    fragments = list(dict.fromkeys(fingerprints(bounded, 10**9)))[
+        :_OBSERVATION_HASH_CAP
+    ]
+    shingle_hashes = list(dict.fromkeys(shingles(bounded, 10**9)))[
+        :_OBSERVATION_HASH_CAP
+    ]
+    return fragments, shingle_hashes
 
 
 def _canonical(path: str) -> str:
