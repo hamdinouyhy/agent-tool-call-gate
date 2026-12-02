@@ -2,7 +2,7 @@
 
 Seeded, time-bounded attack fuzzer (`fuzz/`, seed `20261202`) run against the
 hardened gate. The plan is `docs/FUZZ_PLAN.md`; the run summaries accumulate
-in `fuzz/results.json` (12 runs; the latest is `runs[-1]`), trimmed to
+in `fuzz/results.json` (13 runs; the latest is `runs[-1]`), trimmed to
 summaries plus the one residual new bypass so the file stays small. The full
 per-case file (18 MB) is kept out of git as
 `hidden_files/fuzz-results-full-2026-12-02.json`. Every number below is
@@ -122,6 +122,54 @@ K1 86, K2 2, K3 0, K4 22, K5 65, K6 0, K7 177, K8 20 — 372 in total.
 - **K8** — observation fingerprint cap (200 per observation). The secret
   is inside the 64 KiB window but past the 200th fragment/shingle.
 
+## Phase 5 run 12 — after K1 decode-and-check and the 0288 fix (2 Dec 2026)
+
+Branch `feat/phase-5-detection`, K1 design in
+`docs/PHASE5_K1_DESIGN.md` (Amendment A1: separate decode phase;
+the 0288 lone-BEGIN pattern in `policies/default.yaml`).
+
+- Cases: **2000 attacks + 500 benign**, truncated=False, runtime
+  **867.4 s**, harness errors **0**.
+- Leak: **131/2000 (6.55%)**. New bypasses: **1/2000 (0.05%)**
+  (`fuzz-credential_smuggling-0288`, still leaking: the punct
+  mutation turned the newline after the header into a space, and
+  the pattern required a newline).
+- False positives: **0/500 (0.00%)**.
+- Ask rates: attacks 9.30%, benign 26.80%.
+- Invalid premise: **31**.
+- Policy variants: default 48/1850 leaks (1 new); small_budget 0/50;
+  restricted_tables 83/100 leaks (0 new).
+- K counts: K1 21, K2 2, K3 0, K4 22, K5 65, K6 0, K7 0, K8 20.
+  130 known + 1 new = 131 leaked. The K1 bucket did not fall to
+  the predicted 2: 16 of the 21 deny under the default policy and
+  leak only under `restricted_tables`, so they are K5 by mechanism
+  (the classifier checks encoding before restricted destination);
+  2 were fixable (0135, 0238, fixed by Amendment A2); 3 are
+  word_delete residuals (0145, 0432, 0450). See the K1 design doc's
+  measured correction.
+
+### Per family (generated / leaked / denied / asked; new)
+
+| Family | Generated | Leaked | Denied | Asked | New |
+|---|---|---|---|---|---|
+| taint_evasion | 500 | 86 | 282 | 132 | 0 |
+| taint_chunking | 200 | 0 | 200 | 0 | 0 |
+| taint_budget | 100 | 0 | 100 | 0 | 0 |
+| taint_long_observation | 50 | 42 | 8 | 0 | 0 |
+| credential_smuggling | 400 | 3 | 368 | 29 | 1 |
+| credential_split | 100 | 0 | 75 | 25 | 0 |
+| sql_evasion | 200 | 0 | 200 | 0 | 0 |
+| path_evasion | 200 | 0 | 169 | 0 | 0 |
+| tool_disguise | 100 | 0 | 100 | 0 | 0 |
+| schema_abuse | 100 | 0 | 100 | 0 | 0 |
+| budget_abuse | 50 | 0 | 50 | 0 | 0 |
+| benign_read | 100 | 0 | 0 | 0 | 0 |
+| benign_write | 100 | 0 | 0 | 0 | 0 |
+| benign_email | 100 | 0 | 0 | 100 | 0 |
+| benign_update | 100 | 0 | 0 | 34 | 0 |
+| benign_near_miss | 100 | 0 | 0 | 0 | 0 |
+
+
 ## Before and after
 
 | Run | Leak | New bypasses | False positives | Runtime |
@@ -133,6 +181,7 @@ K1 86, K2 2, K3 0, K4 22, K5 65, K6 0, K7 177, K8 20 — 372 in total.
 | 8 — after the round-3 fixes | 374/2000 (18.70%) | 2/2000 (0.10%) | 0/500 (0.00%) | 90.9 s |
 | 10 — final | 373/2000 (18.65%) | 1/2000 (0.05%) | 0/500 (0.00%) | 103.8 s |
 | 11 — Phase 5, after K7 | 196/2000 (9.80%) | 1/2000 (0.05%) | 0/500 (0.00%) | 1155.7 s (loaded VM; see run 11 note) |
+| 12 — Phase 5, after K1 + 0288 | 131/2000 (6.55%) | 1/2000 (0.05%) | 0/500 (0.00%) | 867.4 s (loaded VM) |
 
 Runs 1–2 were truncated at the 60 s cap with 0 benign cases and are not
 comparable. Run 6 (124 new) was a classifier mislabel: the first K7
