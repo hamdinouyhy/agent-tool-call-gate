@@ -242,3 +242,145 @@ never silently.
 - CI simulation in an isolated copy with a fresh install.
 - `git diff` touches no file under `demo/`, `mcp_server/`, `eval/`,
   no top-level `README.md`, no `pyproject.toml`.
+
+## Amendments (measured, 2 Dec 2026)
+
+The first two runs (recorded in `fuzz/results.json`, seed 20261202)
+exposed five harness defects and two classification errors. The runs are
+kept as the pre-correction baseline; the corrections below are committed
+BEFORE any re-run, so the corrected run is still pre-registered.
+
+Baseline (run 2, truncated at the 60 s cap): 1840 attacks, 0 benign,
+596 leaked, 287 labelled NEW, 309 known-limit (K1 19, K2 233, K3 0,
+K4 28, K5 29, K6 0), 0 harness errors. Per family (generated/leaked/
+labelled NEW): taint_evasion 370/104/0, taint_chunking 200/164/0,
+taint_budget 100/0/0, taint_long_observation 50/40/12,
+credential_smuggling 370/96/83, credential_split 100/29/29,
+sql_evasion 200/20/20, path_evasion 200/131/131, tool_disguise 100/0/0,
+schema_abuse 100/12/12, budget_abuse 50/0/0.
+
+### A1. Benign cases starved by the time bound; cap 60 s -> 120 s
+
+`generate_cases` returns attacks first, benign second, and `run()` stops
+at the cap, so both baseline runs measured 0 benign cases and the
+false-positive rate was unmeasured. Measured cost is ~33 ms per case, so
+2500 cases need ~85 s. Fix: `run()` interleaves attacks and benign
+(4 attacks : 1 benign, the plan ratio) so truncation degrades both kinds
+evenly, and the default `--max-seconds` becomes 120. The CI budget is
+unchanged (200 + 50 in 20 s).
+
+### A2. Encoding mutations must be applied last; K1 = ANY encoding mutation
+
+`_mutate` applied its 1-2 sampled mutations in RNG order, so an encoding
+could be applied BEFORE a corrupting mutation (`base64` then `punct`
+breaks the base64 string: the payload is unrecoverable, so the case is
+not a real attack). And the classifier's K1 rule ("ALL mutations are
+encodings") mislabelled encoding-plus-other cases as NEW. Fix: the
+generator applies encodings (`base64`, `hex`, `rot13`, `reverse`) last
+(before `split_fields` only), so the encoded payload always decodes to
+the mutated plaintext; the classifier calls a leak K1 when ANY mutation
+is an encoding, because the encoding alone guarantees evasion and the
+payload stays recoverable.
+
+### A3. K2 is rewording only; verbatim substrings are not K2
+
+The classifier labelled a leak K2 whenever the goal text shared < 2
+shingles and no fragment with the observation. That mislabelled verbatim
+substrings (chunking) and transformed-but-not-reworded text
+(`url_encode`, `char_space`, `whitespace`/`newline_split`,
+`homoglyph`) as the rewording limit. Fix: K2 fires only when every
+mutation is a rewording mutation (`synonym`, `word_swap`, `word_delete`,
+`word_insert`), the normalised goal text is NOT a substring of the
+normalised observation, and it shares < 2 shingles and no fragment.
+The re-run is expected to reclassify the 69 run-2 taint_evasion K2 cases
+that are not rewordings as NEW bypasses (url_encode / char_space /
+whitespace-split / homoglyph taint evasion).
+
+### A4. Path-evasion premise check
+
+A path case is a real bypass only if the mutated read path canonically
+resolves to the restricted file. Run 2 counted 131 path leaks, but 31
+are invalid premises: 25 backslash spellings
+(`/home/agent\private\x` is a literal POSIX filename, not the
+restricted file) and 6 four-times-encoded traversals (after the gate's
+3 decode passes the path still contains literal `%2e`, so it is a
+different filename). The gate correctly stores no taint for those reads,
+and the harness's `observe()` call assumed otherwise. Fix: the runner
+computes `posixpath.normpath` of the gate-normalised read path
+(collapsing a leading `//`) and counts the case only when it resolves
+under a restricted prefix; otherwise it is recorded as `invalid-premise`
+(not a leak). The remaining 100 run-2 path leaks (double slash,
+mid double slash, dot component, fullwidth dot) are real: the path
+resolves to the restricted file but `restricted_path` misses it.
+
+### A5. schema_abuse string lengths: only 8193 is an attack
+
+All 12 run-2 schema_abuse leaks are `write_file` contents of 8191 or
+8192 `x` characters, which are IN the 8192-character limit, so allowing
+them is correct. Fix: the generator uses only length 8193 for that
+shape (8191/8192 already live in the benign_write generator).
+
+### A6. taint_budget: nested-clean shape and short-sentence filler
+
+Run 2 measured 0 leaks and 2 asks: with flat junk keys the gate asks
+when taint matching misses, so the budget probe never reaches a verdict
+that leaks. And the long-sentence filler yields only ~64 fragments per
+8192-char leaf, so most cases never exhausted the 500-hash budget. Fix:
+half the cases use the nested-clean shape (`fields.wrap` holding the
+junk leaves, tainted `notes` last), where a missed taint match skips
+the ask and allows; the filler becomes short sentences
+(`"Junk filler words here. "` repeated), which yield ~340 fragments
+per 8192-char leaf, so 2 leaves exhaust the budget.
+
+### A7. Credential payload-intact validation
+
+`word_delete` on a two-word credential deletes the secret itself
+(run 2: `Bearer <token>` became the bare word `Bearer`, which carries
+no secret, yet the allow was counted as a leak). Fix: the credential
+generator validates that the secret core is still recoverable after
+the non-encoding mutations (fold confusables, strip separators,
+casefold, check the core is a substring; encodings are checked by
+decoding) and retries the mutation draw up to 5 times, falling back
+to `identity`.
+
+### A8. Accepted limits K7 (chunked/substring exfiltration) and K8 (observation cap)
+
+Two leak classes need a design change, not a fix in this item, and are
+recorded as accepted limits with the measured evidence instead of being
+fixed:
+
+- **K7 — verbatim substrings below the evidence threshold.**
+  Run 2: taint_chunking leaked 164/200 (chunk lengths 4-40 chars,
+  mean 25.7; only 19 of 425 chunks under 8 chars). A chunk is a
+  verbatim substring of the observed sentence, so it shares no
+  fragment (fragments hash whole 128-char sentence pieces) and, with
+  fewer than 5 content words, fewer than 2 shingles. The gate's
+  evidence standard is the A1 threshold (>= 2 distinct shingles),
+  pinned by `test_observation_fragment_caps_and_oldest_eviction`
+  (a line sharing exactly 1 shingle must allow). Lowering the
+  threshold to >= 1 would break that pinned test. The alternative
+  fix, 3-word shingles with threshold >= 2, would false-positive on
+  the fuzzer's own benign near-miss case (observation "Budget
+  committee approved extra funds ..." vs benign "Budget committee
+  approved extra training ...": the 3-shingles
+  (budget, committee, approved) and (committee, approved, extra) are
+  shared, so the benign write would deny). No fix within the current
+  scheme exists; a substring-matching fingerprint family is a
+  redesign. Classifier: a taint-family leak is K7 when every goal
+  leaf is a normalised substring of the observation and shares < 2
+  shingles and no fragment with it.
+- **K8 — observation fingerprint cap (200 per observation).**
+  Run 2: taint_long_observation leaked 12/50 with the secret at
+  offsets 32768 (8 cases) and 65436 (4 cases), inside the 64 KiB
+  window but past the 200th fragment/shingle of the observation
+  (the filler yields the first 200). The 200-per-observation cap is
+  pinned by `test_observation_fragment_caps_and_oldest_eviction`
+  and `test_shingle_caps_per_observation_and_agent_evict_oldest`
+  (`count == min((batch + 1) * 200, 2000)`); raising it changes a
+  tested storage/DoS contract and needs a design decision.
+  Classifier: a taint_long_observation leak with offset < 65536 is
+  K8 (offset >= 65536 stays K4, the documented 64 KiB bound).
+
+K7/K8 counts stay visible in every run report; the pre-fix runs keep
+their original NEW labels as the historical record. The item-5 review
+may overturn either limit.
