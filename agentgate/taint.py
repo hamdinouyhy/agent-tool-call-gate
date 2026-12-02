@@ -23,6 +23,15 @@ from .normalize import (
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _MIN_FRAGMENT = 8
+# Cross-chunk (K7) joined-stream check: the recent outbound payload
+# buffer per agent, and the window of it joined to the current call.
+# A secret sentence is 45-70 chars and its chunks at most 40 chars, so
+# a 128-char buffer tail plus a 256-char leaf head covers a whole
+# reconstruction with slack, while the joined candidate stays short
+# enough not to starve the shared 500-hash matching budget.
+_RECENT_CAP = 512
+_JOIN_TAIL = 128
+_JOIN_HEAD = 256
 _STOPWORDS = frozenset(
     [
         "a",
@@ -211,6 +220,24 @@ def agent_key(agent_id: str, safe_agent: str) -> str:
     return "sha256:" + hashlib.sha256(agent_id.encode("utf-8")).hexdigest()
 
 
+def _value_leaves(value: Any) -> Iterator[str]:
+    """String values only, in order, skipping dictionary keys.
+
+    The per-leaf check yields keys as leaves too (a tainted key must
+    deny), but a joined candidate must not interleave labels between
+    content pieces: "part0" + chunk1 + "part1" + chunk2 never rejoins
+    the sentence. Values only.
+    """
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _value_leaves(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _value_leaves(child)
+
+
 def _leaf_variants(leaf: str) -> list[str]:
     """Separator-tolerant readings of one candidate leaf.
 
@@ -320,7 +347,35 @@ def _round_robin(streams, budget: int):
 class TaintStore:
     def __init__(self, audit: AuditLog):
         self.audit = audit
+        # Recent outbound payload per agent (K7 cross-chunk buffer).
+        # In-memory only: it does not persist across reopening, by
+        # design. Only allowed outbound calls feed it; denied and
+        # asked calls never do, because their content never left.
+        self._recent: dict[str, str] = {}
         self._reload()
+
+    def note_outbound(self, agent_id: str, tool: str, arguments: dict) -> None:
+        """Append one allowed outbound call's payload to the buffer."""
+        if tool in {"write_file", "upload_file"}:
+            content = arguments.get("content", "")
+            payload = content if isinstance(content, str) else ""
+        elif tool == "update_row":
+            payload = "".join(_value_leaves(arguments.get("fields", {})))
+        elif tool == "send_email":
+            payload = "".join(
+                value
+                for value in (
+                    arguments.get("subject", ""),
+                    arguments.get("body", ""),
+                )
+                if isinstance(value, str)
+            )
+        else:
+            return
+        if payload:
+            self._recent[agent_id] = (
+                self._recent.get(agent_id, "") + payload
+            )[-_RECENT_CAP:]
 
     def _reload(self) -> None:
         self._hashes: dict[str, set[str]] = {}
@@ -374,6 +429,29 @@ class TaintStore:
             for leaf in leaves(value):
                 for variant in _leaf_variants(leaf):
                     triples.append((key, variant))
+
+        # Cross-chunk (K7) joined candidates: the recent outbound
+        # stream joined to this call's leaves, per top-level key. The
+        # same evidence standard as a leaf (>= 1 fragment, or >= 2
+        # distinct shingles) applies to the joined text, so a sentence
+        # split across calls or across sibling fields is caught when
+        # the pieces rejoin. The window is centred on the junction:
+        # the buffer tail holds the previous chunks, the leaf head the
+        # current one. Skipped when the key contributes no text (an
+        # empty call must not deny on the buffer alone), and when the
+        # buffer is empty and the key holds a single value leaf (then
+        # the joined text is the leaf itself, already checked).
+        for key, value in arguments.items():
+            raw = list(_value_leaves(value))
+            joined_leaves = "".join(raw)
+            if not joined_leaves:
+                continue
+            buffered = self._recent.get(agent_id, "")
+            if not buffered and len(raw) <= 1:
+                continue
+            joined = buffered[-_JOIN_TAIL:] + joined_leaves[:_JOIN_HEAD]
+            for variant in _leaf_variants(joined):
+                triples.append((key, variant))
 
         # Check fragment leaves first, preserving their existing ordering, then
         # spend the same call-wide hash budget on shingles. A fragment match

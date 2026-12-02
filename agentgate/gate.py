@@ -675,6 +675,11 @@ class Gate:
         if verdict == "allow":
             self._calls_used += 1
             self._cost_used += cost
+            if call.tool in {"write_file", "upload_file", "update_row", "send_email"}:
+                # Only an allowed call's payload ever leaves: feed the
+                # cross-chunk stream buffer (K7). Denied and asked
+                # calls never reach this branch.
+                self._taint.note_outbound(flow_agent, call.tool, checked)
             if call.tool in {"read_file", "query_db"}:
                 self._remember_read(
                     safe_id,
