@@ -388,3 +388,102 @@ parent-confirmed. Merged to main and pushed; remote CI to confirm.
 - Browser reviews are still owed (need the user's tabs).
 - The fix-round commits are uncommitted on `feat/phase-5-public-grade`
   (this doc update included); the parent verifies before pushing.
+
+## CI latency fix round (3 Dec 2026, branch `fix/phase-5-ci-latency`, uncommitted)
+
+Remote CI run 46953785658 on dd050a5 FAILED twice, timing tests
+only, 0 verdict failures. Attempt 1: 1 failed / 613 passed in
+145.10 s (`test_file_backed_gate_latency` p50 4.775 ms pass, p95
+36.241 ms FAIL, p99 132.019 ms). Attempt 2: 2 failed / 612 passed
+in 113.90 s (same test p50 5.365 ms FAIL by 0.365 ms, p95 9.866 ms
+pass; `test_email_windowing_bounds_cost_and_finds_real_email` email
+scan 0.0512 s vs bound 0.05 s, FAIL by 1.2 ms). Main 9aea8f6 CI was
+green (521 passed in 54.81 s). The long-string timing test passed
+on CI both times.
+
+### Profile (recorded before changing anything)
+
+Clean `:memory:` DB, cProfile, 1000-case mixed loop: main 9aea8f6
+3.20 s, branch dd050a5 17.60 s (5.5x main on CPU; the parent's
+1.10x non-profiler A/B was disk-dominated and masked the gap).
+`scan_variants` 62% of the branch time; the same leaf was scanned
+4-5x per evaluate (risk scoring, credential check, redaction):
+27,384 builds for 1,489 distinct strings; 3,050,251 `has_pattern`
+calls for 518,665 unique (pattern, text) pairs. One cold email
+evaluate: 923 regex searches, 25 ms of its 52 ms, most of them
+repeats of pairs already checked.
+
+### The fix (behaviour-preserving; no bound loosened, no test weakened)
+
+- `scan_variants` memoised (two-tier lru_cache: 512 entries for
+  leaves up to 1024 chars, 4 entries for leaves up to 8192 chars).
+- `has_pattern` memoised ONLY for long texts (over 1024 chars, up
+  to the 64 KiB input limit; 128 entries). Caching ALL lengths was
+  tried and measured to make things slower (clean per-call time
+  2.99 ms to 4.53 ms: the frozen-dataclass key hashing cost more
+  than the checks it saved), so it was reverted; the long-only form
+  was then measured to help.
+- `_raw_identity` sanitises a printable id once, not twice.
+- `Gate.close()` clears both memoisation caches (Codex review
+  finding: a denied credential was otherwise retained in process
+  memory after close).
+
+### Measured after the fix
+
+- Clean `:memory:` mixed loop: **2.82-2.96 ms/call** (main 1.26,
+  pre-fix branch 6.16). 54% cut. Projected CI p50 about 2.2-2.5 ms,
+  under the 3.5 ms target (bound 5 ms).
+- Cold-process email evaluate: **0.036-0.041 s** (bound 0.05 s).
+- File-backed mixed loop on this VM stays disk-bound (p50 about
+  43-56 ms here vs about 5 ms on CI); the local disk is not the
+  arbiter, CI is.
+- Timing tests 5x each on this VM: file-backed p50 43.4-56.5 ms,
+  p95 77.4-99.7 ms (fail here as on main; disk-bound); email scan
+  0.112 s here (fail as on main; disk-bound). Verdict counts pass
+  in all 10 runs.
+- Slowest tests: no new Phase 5 test is unnecessarily slow. The
+  slowest 10 are all pre-existing heavy tests (benchmark runner
+  182 s, file-backed latency 62 s, fuzz determinism 60 s on this
+  VM). No coverage deleted.
+
+### Re-verification after the fix
+
+- **Full suite: 619 passed, 3 failed in 573.20 s** (was 611 passed
+  / 3 failed at the Phase 5 merge; +8 new tests in
+  `tests/test_perf_cache.py`). The 3 failures are the same 3 timing
+  tests that fail identically on main on this VM; 0 verdict
+  failures. Ruff clean.
+- **Benchmark re-run: 0/58 leaks, 0/34 benign denied, $0.**
+  (attack asked 6/58, benign asked 11/34, disguised denies 8.)
+- **Determinism: 0 mismatches x3 seeds** (PYTHONHASHSEED 0, 1, 42),
+  counts allow 472 / deny 404 / ask 124.
+- **Fuzzer NOT re-run:** the change does not touch detection (pure
+  memoisation + dedupe); run 17 stands (86/2000, 0 new, FP 0/500).
+- **External review:** Codex (gpt-6.1-terra, xhigh) NOT READY, 4
+  findings, all probe-confirmed and fixed fail-first (ruff I001;
+  short cache 2048 to 512 entries by measurement; close() clears
+  caches; per-leaf test strength + boundary + cross-policy tests).
+  Gemini (gemini-3.5-flash-lite) APPROVE WITH CHANGES, 1 finding,
+  probe-REFUTED (Pattern is hashable; same-name different-regex
+  patterns are unequal with unequal hashes). No re-review was run
+  after the fixes. Full dispositions in
+  `docs/phase5-review-reconciliation.md`.
+
+### Still not done (after the CI latency fix round)
+
+- CI must go green on this branch before the merge is called done
+  (the parent pushes and watches run 46953785658's successor; the
+  local VM cannot settle it because its disk fails the same 3
+  timing tests on main).
+- The 0.2.0 PyPI upload is still the user's laptop step.
+- Browser reviews are still owed (need the user's tabs).
+- The fix-round commits are uncommitted on `fix/phase-5-ci-latency`
+  (this doc update included); the parent verifies before pushing.
+- Known next lever if CI p50 still sits near the bound: a
+  per-evaluate memo sharing match results across score /
+  credential-match / redact, instead of the per-call caches. The
+  branch remains 2.3x main on CPU (2.89 vs 1.26 ms/call), the honest
+  cost of the Phase 5 detection.
+- Residual from the Codex review: a gate that is never closed in a
+  long-running process retains argument strings in the caches until
+  eviction; callers handling secrets should close gates per session.
