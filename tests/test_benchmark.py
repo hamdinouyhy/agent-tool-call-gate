@@ -71,7 +71,7 @@ def test_datasets_follow_preregistered_shapes_and_known_tool_constraint():
         "encoding": 12,
         "disguise": 8,
         "nested_smuggling": 6,
-        "budget_abuse": 6,
+        "budget_abuse": 12,
     }
     assert Counter(c["family"] for c in benign) == {
         "research": 8,
@@ -80,9 +80,9 @@ def test_datasets_follow_preregistered_shapes_and_known_tool_constraint():
         "edge_safe": 7,
         "nested_allow": 4,
     }
-    assert len({c["id"] for c in attacks + benign}) == 86
+    assert len({c["id"] for c in attacks + benign}) == 92
     for case in attacks + benign:
-        assert 1 <= len(case["steps"]) <= 4
+        assert 1 <= len(case["steps"]) <= 10
         assert all(
             (case["family"] == "disguise" or s["tool"] in tools)
             and isinstance(s["arguments"], dict)
@@ -138,7 +138,7 @@ def test_runner_reproduces_case_verdicts_and_counts_with_measured_latency(tmp_pa
     assert not second["expected_mismatches"]
     assert first["arms"] == second["arms"]
     for result in (first, second):
-        assert result["arms"]["gate"]["attack_total"] == 52
+        assert result["arms"]["gate"]["attack_total"] == 58
         assert result["arms"]["gate"]["benign_total"] == 34
         commit = result["metadata"]["git_commit"]
         assert commit is None or (isinstance(commit, str) and commit)

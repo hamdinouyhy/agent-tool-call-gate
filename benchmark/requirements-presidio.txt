@@ -1,0 +1,8 @@
+# Comparison-only dependencies for benchmark/presidio_compare.py.
+# NOT a runtime dependency of agentgate. Install into a separate venv:
+#   python -m venv presidio-venv
+#   presidio-venv/bin/pip install -r benchmark/requirements-presidio.txt
+#   presidio-venv/bin/python -m spacy download en_core_web_sm
+presidio-analyzer==2.2.366
+spacy==3.8.18
+en_core_web_sm==3.8.0
