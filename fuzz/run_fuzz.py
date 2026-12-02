@@ -200,13 +200,22 @@ def _classify(case, policy):
             length < 8 for length in case["meta"]["chunk_lengths"]
         ):
             return "K3"
-        # K2: a genuine rewording (word-level changes only) that preserves
-        # no four-content-word run. The goal text is canonicalized first,
-        # which undoes the respelling mutations, so a rewording combined
-        # with a respelling (a newline split, a homoglyph) is still K2. A
-        # pure respelling is not K2: canonicalizing it recovers the
-        # observation, so the substring check below fails and it stays NEW.
-        if mutations and all(
+        # K2 (amendment A3): a genuine rewording (word-level changes
+        # only) that preserves no four-content-word run. At least one
+        # mutation must be a rewording: a pure respelling (a newline
+        # split, a homoglyph, a case flip) is undone by canonicalization,
+        # so if it still leaks it is a real bypass, not the rewording
+        # limit. A rewording combined with a respelling is still K2
+        # (pinned by test_fuzz_classify_rewording_with_newline_split_
+        # is_k2_not_new): canonicalization undoes the respelling and
+        # the remaining difference is the rewording, which shares no
+        # four-word run. A3's "every mutation is a rewording" reads
+        # strictly, but the pinned mixed case governs, and the
+        # reclassification A3 expects (pure respellings become NEW) is
+        # exactly what the at-least-one-rewording requirement does.
+        if mutations and any(
+            name in _REWORDING_MUTATIONS for name in mutations
+        ) and all(
             name in _REWORDING_MUTATIONS | _RESPELLING_MUTATIONS
             for name in mutations
         ):
@@ -595,6 +604,16 @@ def main():
     if not args.quiet:
         _print_report(report)
     if report["harness_errors"]:
+        return 2
+    # A truncated run, or one that generated fewer cases than requested,
+    # must not exit 0: a green CI step has to mean the full run happened.
+    # run() itself still returns the report (its test asserts
+    # truncated=True at run level); only the CLI exit code changes.
+    if (
+        report["truncated"]
+        or report["counts"]["attacks"] < args.attacks
+        or report["counts"]["benign"] < args.benign
+    ):
         return 2
     return int(bool(report["bypasses"]["new"] or report["bypasses"]["false_positives"]))
 

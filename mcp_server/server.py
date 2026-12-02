@@ -244,8 +244,15 @@ def main() -> None:
     token = None
     if args.transport == "streamable-http":
         token = os.environ.get("MCP_AUTH_TOKEN")
-        if not token:
-            raise SystemExit("MCP_AUTH_TOKEN must be set for HTTP transport")
+        if not token or any(char.isspace() for char in token):
+            # A token containing whitespace can never authenticate: the
+            # middleware splits "Bearer <token>" on whitespace, so
+            # "ab cd" arrives as three parts and every request gets
+            # 401. Refuse it at startup instead of starting a server
+            # nobody can use.
+            raise SystemExit(
+                "MCP_AUTH_TOKEN must be set for HTTP transport and contain no whitespace"
+            )
         if not is_loopback(args.host):
             raise SystemExit("HTTP host must be a loopback address")
     workspace = Path(tempfile.mkdtemp(prefix="agentgate-mcp-"))

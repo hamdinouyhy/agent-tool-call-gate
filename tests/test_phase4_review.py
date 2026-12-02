@@ -483,8 +483,8 @@ def test_fuzz_main_exits_nonzero_when_truncated(tmp_path, monkeypatch):
         [
             "run_fuzz.py",
             "--seed", "20261202",
-            "--attacks", "0",
-            "--benign", "0",
+            "--attacks", "10",
+            "--benign", "5",
             "--max-seconds", "0",
             "--output", str(out),
             "--quiet",
