@@ -157,7 +157,7 @@ def prefilter_passes(pattern: Pattern, text: str) -> bool:
     literal = pattern.prefilter
     if literal is None:
         return True
-    if pattern.compiled.flags & re.IGNORECASE:
+    if pattern.compiled.flags & int(re.IGNORECASE):
         return literal.lower() in text.lower()
     return literal in text
 
@@ -170,6 +170,7 @@ class ToolRule:
     sensitivity: int
     args_schema: Mapping[str, Any]
     allowlist: Mapping[str, tuple[Any, ...]]
+    allow_nested_clean: bool = False
 
 
 @dataclass(frozen=True)
@@ -184,6 +185,8 @@ class Policy:
     pii: tuple[Pattern, ...]
     policy_hash: str
     path: Path
+    restricted_prefixes: tuple[str, ...] = ()
+    restricted_tables: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, path: str | Path) -> Policy:
@@ -229,9 +232,7 @@ def _has_nested_quantifier(expression: str) -> bool:
 
     def walk(tokens, inside_repeat=False):
         for operation, argument in tokens:
-            if operation in repeats and (
-                inside_repeat or walk(argument[2], True)
-            ):
+            if operation in repeats and (inside_repeat or walk(argument[2], True)):
                 return True
             elif operation == parser.SUBPATTERN:
                 if walk(argument[3], inside_repeat):
@@ -279,7 +280,9 @@ def _patterns(value: Any) -> tuple[Pattern, ...]:
         except re.error as exc:
             raise PolicyError("invalid pattern") from exc
         names.add(name)
-        result.append(Pattern(name, expression, compiled, _required_literal(expression)))
+        result.append(
+            Pattern(name, expression, compiled, _required_literal(expression))
+        )
     return tuple(result)
 
 
@@ -415,6 +418,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             "tools",
             "credentials",
             "pii",
+            "flow",
         },
         "policy",
     )
@@ -430,6 +434,19 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
     max_cost = (
         _integer(budgets["max_cost"], "max cost") if "max_cost" in budgets else None
     )
+    flow = _object(
+        doc.get("flow", {}), {"restricted_prefixes", "restricted_tables"}, "flow"
+    )
+    restrictions = []
+    for key in ("restricted_prefixes", "restricted_tables"):
+        values = flow.get(key, [])
+        if (
+            not isinstance(values, list)
+            or any(not isinstance(value, str) or not value for value in values)
+            or len(set(values)) != len(values)
+        ):
+            raise PolicyError(f"invalid {key}")
+        restrictions.append(tuple(values))
     tool_map = doc.get("tools")
     if not isinstance(tool_map, dict) or any(
         not isinstance(name, str) or not name or len(name) > 256 for name in tool_map
@@ -446,10 +463,14 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
                 "sensitivity",
                 "args_schema",
                 "allowlist",
+                "allow_nested_clean",
             },
             "tool",
         )
         action = _action(rule.get("action", default_action))
+        nested = rule.get("allow_nested_clean", False)
+        if type(nested) is not bool:
+            raise PolicyError("invalid allow_nested_clean")
         description = rule.get("description", "")
         if not isinstance(description, str):
             raise PolicyError("invalid description")
@@ -488,7 +509,13 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             for option in permitted:
                 _json_value(option, "allowlist values")
         tools[name] = ToolRule(
-            action, description, cost, sensitivity, _freeze(schema), _freeze(allowlist)
+            action,
+            description,
+            cost,
+            sensitivity,
+            _freeze(schema),
+            _freeze(allowlist),
+            nested,
         )
     return Policy(
         1,
@@ -501,4 +528,5 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         _patterns(doc.get("pii", [])),
         digest,
         path,
+        *restrictions,
     )

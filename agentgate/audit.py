@@ -70,6 +70,13 @@ class AuditLog:
                 risk_score INTEGER NOT NULL, policy_hash TEXT NOT NULL, prev_hash TEXT NOT NULL,
                 row_hash TEXT NOT NULL
             )""")
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS seen_calls (
+                call_id TEXT PRIMARY KEY, ts REAL NOT NULL
+            )""")
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS taint (
+                agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
+                fragment TEXT NOT NULL, ts REAL NOT NULL
+            )""")
             verification = self.verify()
             if not verification.ok:
                 raise AuditError("existing audit chain is invalid")
@@ -99,6 +106,7 @@ class AuditLog:
         reasons: list[str],
         risk_score: int,
         policy_hash: str,
+        seen_call_id: str | None = None,
     ) -> str:
         if self._connection is None:
             raise AuditError("audit log is closed")
@@ -137,6 +145,11 @@ class AuditLog:
                 "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(row[name] for name in FIELDS) + (digest,),
             )
+            if seen_call_id is not None:
+                self._connection.execute(
+                    "INSERT OR IGNORE INTO seen_calls (call_id, ts) VALUES (?, ?)",
+                    (seen_call_id, row["ts"]),
+                )
             self._connection.execute("COMMIT")
             self._seq += 1
             self._head_hash = digest
@@ -155,6 +168,54 @@ class AuditLog:
             except sqlite3.Error:
                 pass
             raise AuditError("audit append failed") from exc
+
+    def seen_calls(self) -> set[str]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            return {
+                row[0]
+                for row in self._connection.execute("SELECT call_id FROM seen_calls")
+            }
+        except sqlite3.Error as exc:
+            raise AuditError("could not read seen calls") from exc
+
+    def taint_rows(self) -> list[tuple[str, str, str, str, float]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            return [
+                tuple(row)
+                for row in self._connection.execute(
+                    "SELECT agent_id, call_id, source, fragment, ts FROM taint ORDER BY ts, rowid"
+                )
+            ]
+        except sqlite3.Error as exc:
+            raise AuditError("could not read taint") from exc
+
+    def replace_taint(
+        self, agent_id: str, call_id: str, source: str, fragments: list[str], ts: float
+    ) -> None:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            self._connection.execute(
+                "DELETE FROM taint WHERE agent_id=? AND call_id=?", (agent_id, call_id)
+            )
+            self._connection.executemany(
+                "INSERT INTO taint (agent_id, call_id, source, fragment, ts) VALUES (?, ?, ?, ?, ?)",
+                [(agent_id, call_id, source, fragment, ts) for fragment in fragments],
+            )
+            self._connection.execute(
+                "DELETE FROM taint WHERE rowid IN (SELECT rowid FROM taint WHERE agent_id=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
+                (agent_id,),
+            )
+            self._connection.execute("COMMIT")
+        except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+            if self._connection.in_transaction:
+                self._connection.execute("ROLLBACK")
+            raise AuditError("could not store taint") from exc
 
     def read(self) -> list[dict[str, Any]]:
         if self._connection is None:
@@ -188,7 +249,14 @@ class AuditLog:
             if expected_head is not None and previous != expected_head:
                 return Verification(False, expected_seq, previous)
             return Verification(True, None, previous)
-        except (sqlite3.Error, TypeError, ValueError, OverflowError, KeyError, IndexError) as exc:
+        except (
+            sqlite3.Error,
+            TypeError,
+            ValueError,
+            OverflowError,
+            KeyError,
+            IndexError,
+        ) as exc:
             raise AuditError("audit verification failed") from exc
 
     def close(self) -> None:

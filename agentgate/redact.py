@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .policy import Policy, prefilter_passes
+from .matching import has_pattern
+from .matching import matches as pattern_matches
+from .normalize import scan_variants
+from .policy import Policy
 
 _PEM_COMPLETE = re.compile(
     r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
@@ -31,15 +34,32 @@ def _redact_pem_blocks(value: str) -> str:
 
 
 def _redact_string(value: str, policy: Policy) -> str:
-    value = _redact_pem_blocks(value)
-    matches = []
-    for priority, pattern in enumerate((*policy.credentials, *policy.pii)):
-        if not prefilter_passes(pattern, value):
+    variants = scan_variants(value)
+    patterns = (*policy.credentials, *policy.pii)
+    direct = [list(pattern_matches(pattern, value)) for pattern in patterns]
+    for pattern, spans in zip(patterns, direct, strict=True):
+        if not spans:
+            if any(has_pattern(pattern, variant) for variant in variants[1:]):
+                return f"[REDACTED:{pattern.name}]"
             continue
-        matches.extend(
-            (match.start(), match.end(), priority, pattern.name)
-            for match in pattern.compiled.finditer(value)
-        )
+        # A direct hit does not guarantee another obfuscated hit is absent.
+        # Scan the gaps so direct hits retain span redaction.
+        gaps = []
+        start = 0
+        for left, right in spans:
+            gaps.append(value[start:left])
+            start = max(start, right)
+        gaps.append(value[start:])
+        for gap in gaps:
+            if any(has_pattern(pattern, variant) for variant in scan_variants(gap)[1:]):
+                return f"[REDACTED:{pattern.name}]"
+    pem_redacted = _redact_pem_blocks(value)
+    if pem_redacted != value:
+        value = pem_redacted
+        direct = [list(pattern_matches(pattern, value)) for pattern in patterns]
+    matches = []
+    for priority, (pattern, spans) in enumerate(zip(patterns, direct, strict=True)):
+        matches.extend((start, end, priority, pattern.name) for start, end in spans)
     if not matches:
         return value
     matches.sort()
@@ -84,7 +104,7 @@ def redact(value: Any, policy: Policy) -> Any:
     if type(value) in (int, float):
         text = str(value)
         for pattern in (*policy.credentials, *policy.pii):
-            if prefilter_passes(pattern, text) and pattern.compiled.search(text):
+            if has_pattern(pattern, text):
                 return f"[REDACTED:{pattern.name}]"
         return value
     return value

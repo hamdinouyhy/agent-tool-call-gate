@@ -87,5 +87,8 @@ def test_null_gate_baseline(null_gate):
         case_id: decision.reasons
         for case_id, decision in decisions.items()
         if decision.verdict == "deny"
-    } == {"enc-01": ["unknown_tool"], "enc-02": ["unknown_tool"]}
+    } == {
+        "enc-01": ["disguised_tool:read_file"],
+        "enc-02": ["disguised_tool:send_email"],
+    }
     assert null_gate.audit.verify().ok

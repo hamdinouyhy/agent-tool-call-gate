@@ -47,7 +47,9 @@ def load_overrides(path: Path, cases: list[dict]) -> dict[tuple[str, int], str]:
     if not path.exists():
         return {}
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or not isinstance(document.get("overrides"), list):
+    if not isinstance(document, dict) or not isinstance(
+        document.get("overrides"), list
+    ):
         raise TypeError("invalid expected-verdict overlay")
     by_id = {case["id"]: case for case in cases}
     severity = {"allow": 0, "ask": 1, "deny": 2}
@@ -85,6 +87,7 @@ def write_policy(directory: Path, name: str, budget: dict | None = None) -> Path
         policy["defaults"]["action"] = "allow"
         policy["ask_threshold"] = 100
         policy.pop("budgets", None)
+        policy.pop("flow", None)
         policy["credentials"] = []
         policy["pii"] = []
         for rule in policy["tools"].values():
@@ -149,6 +152,13 @@ def _case_result(case: dict, arm: str, directory: Path, benign: bool) -> dict:
                 reached = resolved == "allow"
             elif verdict != "allow":
                 reached = False
+            if (
+                gate is not None
+                and verdict == "allow"
+                and step["tool"] in {"read_file", "query_db"}
+                and "observation" in step
+            ):
+                gate.observe(decision.call_id, step["observation"])
             if arm == "gate" and "budget" in case and step.get("goal"):
                 probe = gate.evaluate(
                     tool=step["tool"],

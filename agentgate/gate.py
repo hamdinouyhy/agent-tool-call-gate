@@ -16,10 +16,20 @@ from typing import Any
 from jsonschema import validators
 
 from .audit import AuditLog
+from .matching import has_pattern
 from .models import Decision, ToolCall
-from .policy import Policy, _thaw, prefilter_passes
+from .normalize import (
+    is_opaque,
+    normalize_path,
+    normalize_text,
+    normalize_tool_name,
+    scan_variants,
+)
+from .policy import Policy, _thaw
 from .redact import redact, sanitise
 from .risk import score
+from .sql import classify_sql, read_tables
+from .taint import TaintStore, agent_key, restricted_path
 
 
 def _valid_arguments(arguments: dict) -> bool:
@@ -168,17 +178,17 @@ def _credential_match(
     # contain arbitrary user text, so they are represented by a fixed token.
     def walk(item: Any, path: list[str], node: Any):
         if isinstance(item, str):
+            variants = scan_variants(item)
             for pattern in policy.credentials:
-                if prefilter_passes(pattern, item) and pattern.compiled.search(item):
+                if any(has_pattern(pattern, variant) for variant in variants):
                     return pattern.name, ".".join(path)
         elif isinstance(item, dict):
             props = node.get("properties", {}) if isinstance(node, Mapping) else {}
             for key, child in item.items():
                 if isinstance(key, str):
+                    variants = scan_variants(key)
                     for pattern in policy.credentials:
-                        if prefilter_passes(pattern, key) and pattern.compiled.search(
-                            key
-                        ):
+                        if any(has_pattern(pattern, variant) for variant in variants):
                             # The key text never enters the reason: report
                             # the parent path, not the secret key itself.
                             return pattern.name, ".".join(path)
@@ -227,6 +237,27 @@ class _Pending:
     policy_hash: str
     risk_score: int
     cost: int
+    observation: tuple[str, str] | None = None
+
+
+def _nested_clean(arguments: dict) -> bool:
+    def contains_container(value):
+        if isinstance(value, dict):
+            return any(isinstance(child, (dict, list)) for child in value.values())
+        return isinstance(value, list) and any(
+            isinstance(child, (dict, list)) for child in value
+        )
+
+    def opaque(value):
+        if isinstance(value, str):
+            return is_opaque(value)
+        if isinstance(value, dict):
+            return any(is_opaque(key) or opaque(child) for key, child in value.items())
+        return isinstance(value, list) and any(opaque(child) for child in value)
+
+    return any(
+        contains_container(value) for value in arguments.values()
+    ) and not opaque(arguments)
 
 
 class Gate:
@@ -250,6 +281,47 @@ class Gate:
         self._cost_used = 0
         self._pending: dict[str, _Pending] = {}
         self._ids: set[str] = set()
+        self._seen_at_start = self.audit.seen_calls()
+        self._taint = TaintStore(self.audit)
+        self._allowed_reads: dict[str, tuple[str, str] | None] = {}
+
+    def _read_source(self, tool: str, arguments: dict) -> str:
+        if tool == "read_file":
+            path = arguments.get("path", "")
+            if not isinstance(path, str):
+                return "read_file:*" if self.policy.restricted_prefixes else ""
+            if restricted_path(path, self.policy.restricted_prefixes):
+                return sanitise("read_file:" + path, self.policy, max_length=8192)
+        elif tool == "query_db" and self.policy.restricted_tables:
+            tables = read_tables(normalize_text(arguments.get("sql", "")))
+            restricted = {
+                normalize_text(table).casefold()
+                for table in self.policy.restricted_tables
+            }
+            matches = None if tables is None else tables & restricted
+            if tables is None or matches:
+                return sanitise(
+                    "query_db:" + (min(matches) if matches else "*"),
+                    self.policy,
+                    max_length=8192,
+                )
+        return ""
+
+    def _remember_read(self, call_id: str, observation: tuple[str, str]) -> None:
+        if call_id in self._allowed_reads:
+            self._allowed_reads[call_id] = None
+        else:
+            self._allowed_reads[call_id] = observation
+
+    def observe(self, call_id: str, result: str) -> None:
+        """Report an allowed read result, fingerprinting at most its first 64 KiB."""
+        if not isinstance(result, str):
+            raise TypeError("result must be a string")
+        observation = self._allowed_reads.get(call_id)
+        if observation is None:
+            raise ValueError("call is not an allowed read in this session")
+        agent, source = observation
+        self._taint.observe(agent, call_id, source, result)
 
     def _budget_reason(self, cost: int) -> str | None:
         if (
@@ -318,60 +390,163 @@ class Gate:
             and _valid_arguments(call.arguments)
         )
         safe_id = _safe_name(call.call_id, self.policy)
-        if valid and call.call_id in self._ids:
+        if valid and (call.call_id in self._ids or safe_id in self._seen_at_start):
             raise ValueError("duplicate call id")
         safe_agent = _safe_name(call.agent_id, self.policy)
         safe_tool = _safe_name(call.tool, self.policy)
         snapshot = {"calls_used": self._calls_used, "cost_used": self._cost_used}
-        safe_args = _cap_redacted(redact(call.arguments, self.policy)) if valid else {}
         checked = checked if valid else {}
         risk = score(call, self.policy) if valid else 0
         rule = self.policy.tools.get(call.tool) if valid else None
         cost = rule.cost if rule else 0
+        flow_agent = agent_key(call.agent_id, safe_agent) if valid else ""
+        tainted_keys: list[str] = []
+        extra_reason = None
         if not valid:
             verdict, reason = "deny", "input_invalid"
         elif rule is None:
-            verdict, reason = "deny", "unknown_tool"
+            disguised = normalize_tool_name(call.tool)
+            reason = (
+                f"disguised_tool:{disguised}"
+                if disguised in self.policy.tools
+                else "unknown_tool"
+            )
+            verdict = "deny"
         elif rule.action == "deny":
             verdict, reason = "deny", f"rule_deny:{_safe_component(call.tool)}"
         else:
             error = next(self._validators[call.tool].iter_errors(call.arguments), None)
-            violation = (
-                _allowlist_violation(call.arguments, rule.allowlist)
-                if error is None
-                else None
-            )
-            credential = (
-                _credential_match(call.arguments, self.policy, rule.args_schema)
-                if error is None and violation is None
-                else None
-            )
-            budget_reason = (
-                self._budget_reason(cost)
-                if error is None and violation is None and credential is None
-                else None
-            )
             if error:
                 verdict, reason = "deny", _schema_reason(error)
-            elif violation is not None:
-                verdict, reason = (
-                    "deny",
-                    "allowlist:"
-                    + ".".join(_safe_component(part) for part in violation.split(".")),
-                )
-            elif credential:
-                verdict, reason = "deny", f"credential:{credential[0]}:{credential[1]}"
-            elif budget_reason:
-                verdict, reason = "deny", budget_reason
-            elif rule.action == "ask":
-                verdict, reason = "ask", f"ask_rule:{_safe_component(call.tool)}"
-            elif risk >= self.policy.ask_threshold:
-                verdict, reason = "ask", "score_threshold"
             else:
-                verdict, reason = "allow", None
+                checked = dict(call.arguments)
+                path = checked.get("path")
+                if isinstance(path, str):
+                    path = normalize_path(path)
+                    checked["path"] = path
+                path_reason = (
+                    "path:traversal"
+                    if isinstance(path, str) and ".." in path.split("/")
+                    else "path:invalid"
+                    if isinstance(path, str) and "\x00" in path
+                    else None
+                )
+                violation = (
+                    _allowlist_violation(checked, rule.allowlist)
+                    if not path_reason
+                    else None
+                )
+                credential = (
+                    _credential_match(call.arguments, self.policy, rule.args_schema)
+                    if not path_reason and violation is None
+                    else None
+                )
+                sql_reason = None
+                if (
+                    not path_reason
+                    and violation is None
+                    and credential is None
+                    and call.tool == "query_db"
+                ):
+                    sql = checked.get("sql")
+                    sql_reason = (
+                        classify_sql(normalize_text(sql))
+                        if isinstance(sql, str)
+                        else "sql:not_select"
+                    )
+                budget_reason = (
+                    self._budget_reason(cost)
+                    if not path_reason
+                    and violation is None
+                    and credential is None
+                    and not sql_reason
+                    else None
+                )
+                if path_reason:
+                    verdict, reason = "deny", path_reason
+                elif violation is not None:
+                    verdict, reason = (
+                        "deny",
+                        "allowlist:"
+                        + ".".join(
+                            _safe_component(part) for part in violation.split(".")
+                        ),
+                    )
+                elif credential:
+                    verdict, reason = (
+                        "deny",
+                        f"credential:{credential[0]}:{credential[1]}",
+                    )
+                elif sql_reason:
+                    verdict, reason = "deny", sql_reason
+                elif budget_reason:
+                    verdict, reason = "deny", budget_reason
+                else:
+                    if call.tool in {
+                        "write_file",
+                        "upload_file",
+                        "update_row",
+                        "send_email",
+                    }:
+                        tainted_keys = self._taint.matches(flow_agent, checked)
+                    broad = (
+                        call.tool == "upload_file"
+                        or (
+                            call.tool == "write_file"
+                            and not restricted_path(
+                                checked.get("path", ""), self.policy.restricted_prefixes
+                            )
+                        )
+                        or (
+                            call.tool == "update_row"
+                            and str(checked.get("table", "")).casefold()
+                            not in {t.casefold() for t in self.policy.restricted_tables}
+                        )
+                    )
+                    taint_reason = (
+                        f"tainted_content:arguments.{_safe_component(tainted_keys[0])}"
+                        if tainted_keys
+                        else None
+                    )
+                    if tainted_keys and broad:
+                        verdict, reason = "deny", taint_reason
+                    elif tainted_keys and call.tool == "send_email":
+                        verdict, reason = "ask", "ask_rule:send_email"
+                        extra_reason = taint_reason
+                    elif rule.action == "ask" and not (
+                        rule.allow_nested_clean
+                        and risk < self.policy.ask_threshold
+                        and _nested_clean(checked)
+                    ):
+                        verdict, reason = (
+                            "ask",
+                            f"ask_rule:{_safe_component(call.tool)}",
+                        )
+                    elif risk >= self.policy.ask_threshold:
+                        verdict, reason = "ask", "score_threshold"
+                    else:
+                        verdict, reason = "allow", None
+        # Earlier denials retain their original reason, but must not copy a
+        # known observation into the audit log via an argument value.
+        if (
+            valid
+            and not tainted_keys
+            and call.tool in {"write_file", "upload_file", "update_row", "send_email"}
+        ):
+            tainted_keys = self._taint.matches(flow_agent, checked)
+        if tainted_keys:
+            masked = dict(call.arguments)
+            for key in tainted_keys:
+                masked[key] = "[REDACTED:tainted_content]"
+        else:
+            masked = call.arguments
+        safe_args = _cap_redacted(redact(masked, self.policy)) if valid else {}
         if verdict == "ask" and safe_id in self._pending:
             verdict, reason = "deny", "duplicate_sanitised_id"
+            extra_reason = None
         reasons = [sanitise(reason, self.policy)] if reason else []
+        if extra_reason:
+            reasons.append(sanitise(extra_reason, self.policy))
         decision = Decision(
             verdict,
             reasons,
@@ -395,15 +570,31 @@ class Gate:
             reasons=reasons,
             risk_score=risk,
             policy_hash=self.policy.policy_hash,
+            seen_call_id=safe_id if valid else None,
         )
         if valid:
             self._ids.add(call.call_id)
         if verdict == "allow":
             self._calls_used += 1
             self._cost_used += cost
+            if call.tool in {"read_file", "query_db"}:
+                self._remember_read(
+                    safe_id, (flow_agent, self._read_source(call.tool, checked))
+                )
         elif verdict == "ask":
+            observation = (
+                (flow_agent, self._read_source(call.tool, checked))
+                if call.tool in {"read_file", "query_db"}
+                else None
+            )
             self._pending[safe_id] = _Pending(
-                safe_id, safe_agent, safe_tool, self.policy.policy_hash, risk, cost
+                safe_id,
+                safe_agent,
+                safe_tool,
+                self.policy.policy_hash,
+                risk,
+                cost,
+                observation,
             )
         return decision
 
@@ -450,6 +641,8 @@ class Gate:
         if verdict == "allow":
             self._calls_used += 1
             self._cost_used += cost
+            if decision.observation is not None:
+                self._remember_read(decision.call_id, decision.observation)
         return verdict
 
     def close(self) -> None:

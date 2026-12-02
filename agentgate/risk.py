@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
+from .matching import has_pattern
 from .models import ToolCall
-from .policy import Pattern, Policy, prefilter_passes
+from .normalize import scan_variants
+from .policy import Pattern, Policy
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -27,8 +29,9 @@ def _strings(value: Any) -> Iterator[str]:
 
 def has_match(value: Any, patterns: tuple[Pattern, ...]) -> bool:
     return any(
-        prefilter_passes(pattern, text) and pattern.compiled.search(text)
+        has_pattern(pattern, variant)
         for text in _strings(value)
+        for variant in scan_variants(text)
         for pattern in patterns
     )
 

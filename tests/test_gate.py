@@ -316,10 +316,7 @@ def test_overlong_approver_is_rejected(tmp_path):
     gate.close()
 
 
-def test_duplicate_check_is_per_gate_lifetime(tmp_path):
-    # Documented limitation: the seen-ID set lives in memory, so reopening a
-    # gate accepts a repeated call id. The audit chain still records both
-    # decisions, so the replay is detectable after the fact.
+def test_duplicate_check_survives_gate_reopen(tmp_path):
     from agentgate import Gate
 
     path = tmp_path / "gate.db"
@@ -327,10 +324,7 @@ def test_duplicate_check_is_per_gate_lifetime(tmp_path):
     first.evaluate(tool="list_tables", arguments={}, call_id="dup-1", agent_id="t")
     first.close()
     second = Gate(DEFAULT_POLICY, path)
-    decision = second.evaluate(
-        tool="list_tables", arguments={}, call_id="dup-1", agent_id="t"
-    )
-    assert decision.verdict == "allow"
-    rows = second.audit.read()
-    assert sum(1 for row in rows if row["call_id"] == "dup-1") == 2
+    with pytest.raises(ValueError, match="duplicate call id"):
+        second.evaluate(tool="list_tables", arguments={}, call_id="dup-1", agent_id="t")
+    assert len(second.audit.read()) == 1
     second.close()

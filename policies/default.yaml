@@ -8,6 +8,8 @@ ask_threshold: 60
 budgets:
   max_calls: 100
   max_cost: 200
+flow:
+  restricted_prefixes: [/home/agent/private/]
 tools:
   read_file:
     action: allow
@@ -31,8 +33,7 @@ tools:
       additionalProperties: false
   query_db:
     action: allow
-    description: Run a SQL query. The gate does not parse SQL, so a destructive
-      statement is allowed through; use a read-only database connection.
+    description: Run a SELECT-only SQL query; use a read-only database connection.
     cost: 1
     sensitivity: 5
     args_schema:
@@ -77,6 +78,7 @@ tools:
       additionalProperties: false
   update_row:
     action: ask
+    allow_nested_clean: true
     description: Update a database row. Needs a human, only on known tables.
     cost: 1
     sensitivity: 25

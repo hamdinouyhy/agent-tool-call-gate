@@ -8,6 +8,7 @@ from email import policy as email_policy
 from email.parser import BytesParser
 from pathlib import Path
 
+import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -127,14 +128,19 @@ def test_protocol_enforces_gate_and_executes_real_tools(tmp_path):
 def test_read_only_query_cannot_modify_or_create_databases(tmp_path):
     async def scenario():
         async with asyncio.timeout(45), server_session(tmp_path) as session:
+            from mcp_server.server import query_read_only
+
+            (workspace,) = tmp_path.glob("agentgate-mcp-*")
             for sql in (
                 "DROP TABLE orders",
                 f"ATTACH DATABASE '{tmp_path / 'attached.sqlite3'}' AS extra",
                 f"VACUUM INTO '{tmp_path / 'copy.sqlite3'}'",
             ):
                 result = await call(session, "query_db", {"sql": sql})
-                assert result["verdict"] == "allow"  # The gate does not parse SQL.
-                assert result.get("error"), result
+                assert result["verdict"] == "deny"
+                assert result["reasons"] == ["sql:not_select"]
+                with pytest.raises(sqlite3.Error):
+                    query_read_only(workspace / "orders.sqlite3", sql)
             rows = await call(
                 session, "query_db", {"sql": "SELECT count(*) FROM orders"}
             )
@@ -212,7 +218,7 @@ def test_server_policy_denies_write_outside_allowlist(tmp_path):
         )
         assert allowed.verdict == "allow"
         assert denied.verdict == "deny"
-        assert "allowlist:path" in denied.reasons
+        assert "path:traversal" in denied.reasons
     finally:
         gate.close()
 
