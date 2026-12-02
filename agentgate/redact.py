@@ -11,12 +11,12 @@ from .normalize import scan_variants
 from .policy import Policy
 
 _PEM_COMPLETE = re.compile(
-    r"-----BEGIN\s+[A-Z\s]*KEY-----"
+    r"-----BEGIN\s+(?![A-Z\s]*PUBLIC\s*KEY-----)[A-Z\s]*KEY-----"
     r".*?-----END\s+[A-Z\s]*KEY-----",
     re.DOTALL,
 )
 _PEM_UNTERMINATED = re.compile(
-    r"-----BEGIN\s+[A-Z\s]*KEY-----.*", re.DOTALL
+    r"-----BEGIN\s+(?![A-Z\s]*PUBLIC\s*KEY-----)[A-Z\s]*KEY-----.*", re.DOTALL
 )
 
 

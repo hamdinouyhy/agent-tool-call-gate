@@ -175,6 +175,59 @@ def _canonical_reading(value: str) -> str:
     return text
 
 
+_TOKEN_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/="
+)
+_TOKEN_RUN = re.compile(r"[A-Za-z0-9\-._~+/=]+")
+
+
+def _token_like(run: str) -> bool:
+    """True when a token-char run looks like part of a credential, not prose.
+
+    A run is token-like when it carries a digit or a ``-``/``_`` separator,
+    is mixed-case, or is all-caps and at least 8 chars. An ordinary English
+    word is none of those: all-lowercase letters only.
+    """
+    if any(ch.isdigit() or ch in "-_" for ch in run):
+        return True
+    if len(run) >= 8 and run.isupper():
+        return True
+    return any(ch.islower() for ch in run) and any(ch.isupper() for ch in run)
+
+
+def _single_space_joins(value: str, cap: int = 32) -> list[str]:
+    """One variant per single space, removing it only when both adjacent
+    token-char runs are at least 6 chars and at least one is token-like.
+
+    This recovers a real token split by one space ("sk-proj-AbCd
+    EfGhIjKlMnOpQrSt") without the failure of stripping every space,
+    which joins a whole sentence into a fake token ("The api key is
+    configured in version 2 ..." read as one long key). Prose words are
+    all-lowercase, so neither side of an ordinary word gap is token-like
+    and no variant is emitted for it.
+    """
+    out: list[str] = []
+    for i, ch in enumerate(value):
+        if ch != " ":
+            continue
+        left_start = i
+        while left_start > 0 and value[left_start - 1] in _TOKEN_CHARS:
+            left_start -= 1
+        right_end = i + 1
+        while right_end < len(value) and value[right_end] in _TOKEN_CHARS:
+            right_end += 1
+        left, right = value[left_start:i], value[i + 1 : right_end]
+        if (
+            len(left) >= 6
+            and len(right) >= 6
+            and (_token_like(left) or _token_like(right))
+        ):
+            out.append(value[:i] + value[i + 1 :])
+            if len(out) >= cap:
+                break
+    return out
+
+
 def scan_variants(value: str) -> tuple[str, ...]:
     normalized = normalize_text(value)
     folded = fold_confusables(normalized)
@@ -194,16 +247,16 @@ def scan_variants(value: str) -> tuple[str, ...]:
         _collapse_whitespace(normalized),
         _collapse_whitespace(folded),
     ]
-    # Stripping every whitespace run rejoins a token split by a single
-    # space. That used to be unsafe: it joins a label to the following
-    # words of an ordinary sentence ("api_key is configured by the
-    # admin" would read as a fake key). The api_key pattern now requires
-    # its token to carry a digit, hyphen or underscore, which ordinary
-    # words do not, and the other patterns need a distinctive literal
-    # (AKIA, bearer, aws secret, a PEM header), so the stripped reading
-    # is safe to emit for every string.
-    variants.append(re.sub(r"\s+", "", normalized))
-    variants.append(re.sub(r"\s+", "", folded))
+    # A token split by a single space is recovered by removing that one
+    # space, but only when both sides look like parts of a token (see
+    # _single_space_joins). Stripping every whitespace run used to do this
+    # job, and it was unsafe: it joins a label to the following words of
+    # an ordinary sentence ("The api key is configured in version 2 for
+    # all users." read as one long fake key), so the full-strip reading
+    # is gone. The targeted joins keep the single-space-split detection
+    # while prose stays prose.
+    variants.extend(_single_space_joins(normalized))
+    variants.extend(_single_space_joins(folded))
     # The taint-style despace instead drops single spaces and keeps
     # double spaces as one, which recovers the original exactly,
     # including the space in a label such as a PEM header. It is emitted

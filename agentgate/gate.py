@@ -611,9 +611,15 @@ class Gate:
         if verdict == "ask" and safe_id in self._pending:
             verdict, reason = "deny", "duplicate_sanitised_id"
             extra_reason = None
-        reasons = [sanitise(reason, self.policy)] if reason else []
+        # Reasons are constructed identifiers (a policy pattern name plus a
+        # _safe_component path, or a fixed code), never caller text, so they
+        # are stored as built. Running them through sanitise would redact
+        # the code itself: the strip-punct variant fuses the dotted path
+        # "arguments.content" into the 17-char token "argumentscontent",
+        # which reads as a credential after the "api_key" pattern name.
+        reasons = [reason] if reason else []
         if extra_reason:
-            reasons.append(sanitise(extra_reason, self.policy))
+            reasons.append(extra_reason)
         decision = Decision(
             verdict,
             reasons,
