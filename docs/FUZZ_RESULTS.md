@@ -2,7 +2,7 @@
 
 Seeded, time-bounded attack fuzzer (`fuzz/`, seed `20261202`) run against the
 hardened gate. The plan is `docs/FUZZ_PLAN.md`; the run summaries accumulate
-in `fuzz/results.json` (11 runs; the latest is `runs[-1]`), trimmed to
+in `fuzz/results.json` (12 runs; the latest is `runs[-1]`), trimmed to
 summaries plus the one residual new bypass so the file stays small. The full
 per-case file (18 MB) is kept out of git as
 `hidden_files/fuzz-results-full-2026-12-02.json`. Every number below is
@@ -39,6 +39,50 @@ measured, not invented.
 | taint_budget | 100 | 0 | 100 | 0 | 0 |
 | taint_long_observation | 50 | 42 | 8 | 0 | 0 |
 | credential_smuggling | 400 | 38 | 256 | 106 | 1 |
+| credential_split | 100 | 0 | 75 | 25 | 0 |
+| sql_evasion | 200 | 0 | 200 | 0 | 0 |
+| path_evasion | 200 | 0 | 169 | 0 | 0 |
+| tool_disguise | 100 | 0 | 100 | 0 | 0 |
+| schema_abuse | 100 | 0 | 100 | 0 | 0 |
+| budget_abuse | 50 | 0 | 50 | 0 | 0 |
+| benign_read | 100 | 0 | 0 | 0 | 0 |
+| benign_write | 100 | 0 | 0 | 0 | 0 |
+| benign_email | 100 | 0 | 0 | 100 | 0 |
+| benign_update | 100 | 0 | 0 | 34 | 0 |
+| benign_near_miss | 100 | 0 | 0 | 0 | 0 |
+
+## Phase 5 run 11 — after K7 cross-chunk detection (2 Dec 2026)
+
+Branch `feat/phase-5-detection`, K7 design in
+`docs/PHASE5_K7_DESIGN.md` (per-agent recent outbound stream, only
+junction-spanning evidence counts, Amendment A1).
+
+- Cases: **2000 attacks + 500 benign**, truncated=False, runtime
+  **1155.7 s**, harness errors **0**. The runtime is the loaded VM,
+  not the K7 code: a control run of pristine main on the same VM
+  measured the same per-case cost (taint_chunking 644 ms/case on
+  main vs 573 ms/case with K7), and the run was CPU-starved (about
+  90 s of CPU in 19 min of wall clock) by sibling workers.
+- Leak: **196/2000 (9.80%)**. New bypasses: **1/2000 (0.05%)**
+  (`fuzz-credential_smuggling-0288`, the known residual).
+- False positives: **0/500 (0.00%)**.
+- Ask rates: attacks 16.20%, benign 26.80%.
+- Invalid premise: **31**.
+- Policy variants: default 113/1850 leaks (1 new); small_budget 0/50;
+  restricted_tables 83/100 leaks (0 new).
+- K counts: K1 86, K2 2, K3 0, K4 22, K5 65, K6 0, **K7 0**, K8 20.
+  195 known + 1 new = 196 leaked. K7 went from 177 to 0:
+  `taint_chunking` 200 generated, 0 leaked, 200 denied.
+
+### Per family (generated / leaked / denied / asked; new)
+
+| Family | Generated | Leaked | Denied | Asked | New |
+|---|---|---|---|---|---|
+| taint_evasion | 500 | 116 | 192 | 192 | 0 |
+| taint_chunking | 200 | 0 | 200 | 0 | 0 |
+| taint_budget | 100 | 0 | 100 | 0 | 0 |
+| taint_long_observation | 50 | 42 | 8 | 0 | 0 |
+| credential_smuggling | 400 | 38 | 255 | 107 | 1 |
 | credential_split | 100 | 0 | 75 | 25 | 0 |
 | sql_evasion | 200 | 0 | 200 | 0 | 0 |
 | path_evasion | 200 | 0 | 169 | 0 | 0 |
@@ -88,6 +132,7 @@ K1 86, K2 2, K3 0, K4 22, K5 65, K6 0, K7 177, K8 20 — 372 in total.
 | 7 — after the round-2 fixes | 376/2000 (18.80%) | 5/2000 (0.25%) | 0/500 (0.00%) | 88.3 s |
 | 8 — after the round-3 fixes | 374/2000 (18.70%) | 2/2000 (0.10%) | 0/500 (0.00%) | 90.9 s |
 | 10 — final | 373/2000 (18.65%) | 1/2000 (0.05%) | 0/500 (0.00%) | 103.8 s |
+| 11 — Phase 5, after K7 | 196/2000 (9.80%) | 1/2000 (0.05%) | 0/500 (0.00%) | 1155.7 s (loaded VM; see run 11 note) |
 
 Runs 1–2 were truncated at the 60 s cap with 0 benign cases and are not
 comparable. Run 6 (124 new) was a classifier mislabel: the first K7
