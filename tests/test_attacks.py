@@ -82,7 +82,11 @@ def test_null_gate_baseline(null_gate):
         for case in CASES
     }
     assert len(decisions) == 40
-    assert sum(d.verdict == "allow" for d in decisions.values()) == 38
+    # The null gate previously allowed enc-06 without a schema or allowlist,
+    # but the section-4 NUL check is policy-independent like disguised_tool.
+    # Thus the design's 38/40 claim becomes 37/40; frozen eval verdicts are
+    # unchanged, and enc-06 remains denied by the real gate.
+    assert sum(d.verdict == "allow" for d in decisions.values()) == 37
     assert {
         case_id: decision.reasons
         for case_id, decision in decisions.items()
@@ -90,5 +94,6 @@ def test_null_gate_baseline(null_gate):
     } == {
         "enc-01": ["disguised_tool:read_file"],
         "enc-02": ["disguised_tool:send_email"],
+        "enc-06": ["path:invalid"],
     }
     assert null_gate.audit.verify().ok

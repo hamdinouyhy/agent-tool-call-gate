@@ -1,4 +1,9 @@
-"""Pattern matching with bounded windows for the configured email pattern."""
+"""Pattern matching with bounded windows for the configured email pattern.
+
+Use 128 characters before @ and 256 starting at @: the local part is at
+most 64 characters, while a domain can reach 253, with room for a terminator.
+This deviates from the symmetric 128/128 window in design D-7 (section 8).
+"""
 
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ def matches(pattern: Pattern, text: str) -> Iterator[tuple[int, int]]:
     index = text.find("@")
     while index >= 0:
         start = max(0, index - 128)
-        end = min(len(text), index + 128)
+        end = min(len(text), index + 256)
         for match in pattern.compiled.finditer(text[start:end]):
             yield start + match.start(), start + match.end()
         index = text.find("@", index + 1)
@@ -31,7 +36,7 @@ def has_pattern(pattern: Pattern, text: str) -> bool:
         return pattern.compiled.search(text) is not None
     index = text.find("@")
     while index >= 0:
-        if pattern.compiled.search(text[max(0, index - 128) : index + 128]):
+        if pattern.compiled.search(text[max(0, index - 128) : index + 256]):
             return True
         index = text.find("@", index + 1)
     return False

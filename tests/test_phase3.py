@@ -679,8 +679,8 @@ def test_email_with_long_valid_domain_remains_detected(tmp_path):
     decision = gate.evaluate(
         tool="write_file", arguments={"path": "/tmp/notes.txt", "content": email}
     )
+    assert decision.redacted_arguments["content"] == "[REDACTED:email]"
     assert decision.risk_score == 35
-    assert email not in decision.redacted_arguments["content"]
     gate.close()
 
 
