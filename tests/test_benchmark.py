@@ -99,6 +99,35 @@ def test_datasets_follow_preregistered_shapes_and_known_tool_constraint():
     assert all(s["expected"] != "deny" for c in benign for s in c["steps"])
 
 
+def test_metadata_without_git_checkout_or_executable(tmp_path, monkeypatch):
+    import shutil
+
+    runner = _module("run_benchmark")
+    for relative_path in (
+        "policies/default.yaml",
+        "benchmark/attacks.yaml",
+        "benchmark/benign.yaml",
+        "benchmark/blocklist.py",
+        "benchmark/run_benchmark.py",
+    ):
+        destination = tmp_path / relative_path
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative_path, destination)
+
+    monkeypatch.setattr(runner, "ROOT", tmp_path)
+    monkeypatch.setattr(runner, "POLICY", tmp_path / "policies/default.yaml")
+    monkeypatch.setattr(runner, "ATTACKS", tmp_path / "benchmark/attacks.yaml")
+    monkeypatch.setattr(runner, "BENIGN", tmp_path / "benchmark/benign.yaml")
+    monkeypatch.setattr(runner, "__file__", str(tmp_path / "benchmark/run_benchmark.py"))
+
+    for path in (None, str(tmp_path)):
+        if path is not None:
+            monkeypatch.setenv("PATH", path)
+        result = runner.metadata()
+        assert result["git_commit"] is None
+        assert result["git_dirty"] is False
+
+
 def test_runner_reproduces_case_verdicts_and_counts_with_measured_latency(tmp_path):
     runner = _module("run_benchmark")
     first = runner.run(tmp_path / "first")
@@ -109,7 +138,8 @@ def test_runner_reproduces_case_verdicts_and_counts_with_measured_latency(tmp_pa
     for result in (first, second):
         assert result["arms"]["gate"]["attack_total"] == 40
         assert result["arms"]["gate"]["benign_total"] == 30
-        assert result["metadata"]["git_commit"]
+        commit = result["metadata"]["git_commit"]
+        assert commit is None or (isinstance(commit, str) and commit)
         assert result["metadata"]["python"]
         assert result["metadata"]["vm"]
         for key in (

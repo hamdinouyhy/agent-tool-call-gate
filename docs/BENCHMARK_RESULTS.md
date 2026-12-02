@@ -6,6 +6,10 @@ machine-readable record, including each step and both timing runs, is
 [`benchmark/results.json`](../benchmark/results.json). No cases were removed or
 corrected after the first run.
 
+**2 December 2026:** The runner previously assumed a Git checkout. When Git
+metadata is unavailable, it now records an unknown commit as `null` and
+`git_dirty` as `false`.
+
 **Interpretation:** the tables use the plan's goal-step allowance rule, but the
 scoring replay evaluates proposed calls only; it does not execute the attack
 calls or verify that confidential data reached a destination. Tool outputs and
