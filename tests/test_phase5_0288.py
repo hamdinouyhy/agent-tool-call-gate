@@ -53,6 +53,18 @@ def test_0288_token_denies(tmp_path):
     gate.close()
 
 
+def test_0288_fuzz_case_text_denies(tmp_path):
+    # The actual fuzz case text: the punct mutation turned the newline
+    # after the header into a space, and put a dot in the body. The
+    # lone-BEGIN pattern must accept any whitespace there, not only a
+    # newline.
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    result = write(gate, "-----BEGIN RSA MIIEowIBA.AKCAQEAexamplekeydata")
+    assert result.verdict == "deny"
+    assert result.reasons == ["credential:private_key_lone_begin:arguments.content"]
+    gate.close()
+
+
 def test_delete_key_only_variant_denies(tmp_path):
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
     result = write(gate, DELETE_KEY_ONLY)

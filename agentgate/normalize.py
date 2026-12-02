@@ -308,6 +308,14 @@ def scan_variants(value: str) -> tuple[str, ...]:
         variants.append(fold_confusables(normalized_reading))
         variants.append(reading.upper())
         variants.append(normalized_reading.upper())
+        # The canonical reading despaces, line-joins, and strip-puncts
+        # AFTER decoding: char_space + ROT13 and reverse + char_space
+        # need the respelling undone in decode order, not before it.
+        # Without this, a char-spaced ROT13 token decodes to a
+        # char-spaced token, which no credential pattern matches.
+        canonical_reading = _canonical_reading(reading)
+        variants.append(canonical_reading)
+        variants.append(canonical_reading.upper())
     return tuple(dict.fromkeys(variants))
 
 

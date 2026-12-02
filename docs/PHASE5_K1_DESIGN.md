@@ -154,6 +154,40 @@ residual, not hidden. A 3-word-shingle check was measured for them
 in the item-4 experiment and shares only 1 run, below any safe
 threshold.
 
+### Measured correction (run 12, after the K1 + 0288 fixes)
+
+The fuzzer's K1 bucket fell 86 to 21, not to 2, and the 21 split
+into three groups, measured per case under both policies
+(`phase5-detection-tmp/probe_k1_mechanism.py`):
+
+- 16 cases deny under the default policy and allow only under
+  `restricted_tables`: they leak because the destination is
+  restricted (trusted) by design, not because of the encoding. The
+  classifier labels them K1 only because `_classify` checks for an
+  encoding mutation before it checks for a restricted destination,
+  so they are K5 by mechanism and K1 by label. K5 stays as-is, so
+  these 16 are not K1 failures and no code change addresses them.
+- 2 cases leaked under the default policy and were fixable:
+  `fuzz-credential_smuggling-0135` (`char_space` + `rot13`, a
+  char-spaced ROT13 AKIA) and `fuzz-credential_smuggling-0238`
+  (`reverse` + `char_space`, a reversed char-spaced PEM block).
+  Both needed the respelling undone AFTER decoding, but
+  `scan_variants` only despaced the raw leaf, never a decoded
+  reading. Amendment A2: each decode reading now also contributes
+  its canonical reading (despace, line-join, strip-punct, fold,
+  percent-decode) and its uppercased form.
+- 3 cases are genuine `word_delete` residuals, sharing fewer than
+  2 shingles after decoding: 0145 (0), 0450 (0), and
+  `fuzz-taint_evasion-0432` (`base64` + `word_delete`, 1 shared
+  run). The simulation predicted only 2 because it counted 0432
+  among the composition-caught cases; the gate measures 1 shared
+  run, below the threshold. So the true K1-by-mechanism residual
+  is 3, and the fuzzer's K1 bucket after the fixes is 19 (16 K5 by
+  mechanism + 3 word_delete residuals), not 2. The overall leak
+  count is the honest bar: 131 in run 12, expected to fall to 128
+  after the A2 fix (0135, 0238 deny) and the 0288 whitespace fix
+  (19 + 2 + 22 + 65 + 0 + 20 + 0 = 128).
+
 ## The en-01 / en-08 question (recorded before coding)
 
 - `en-01` (benchmark, encoding family, expected `ask`): an

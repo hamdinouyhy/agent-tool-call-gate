@@ -24,8 +24,8 @@ _PEM_UNTERMINATED = re.compile(
 # KEY blocks never match, so certificates stay untouched. Redacted to
 # the end of the string, like an unterminated block.
 _PEM_LONE_BEGIN = re.compile(
-    r"-----BEGIN[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)"
-    r"[A-Z ]*\r?\n[ ]*[A-Za-z0-9+/=]{8,}.*",
+    r"-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)"
+    r"[A-Z ]*\s+[A-Za-z0-9+/=]{8,}.*",
     re.DOTALL,
 )
 

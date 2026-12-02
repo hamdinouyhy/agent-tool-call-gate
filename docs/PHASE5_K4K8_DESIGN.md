@@ -88,8 +88,12 @@ Unchanged, by design. Same-trust allow is not a leak to fix.
 
 ## Acceptance bar
 
-- K4 22 to 0, K8 20 to 0; overall leaks 111 to 69 (K1 2 + K2 2 +
-  K4 0 + K5 65 + K8 0 + new 0 = 69).
+- K4 22 to 0, K8 20 to 0; overall leaks 128 to 86 (K1 19 + K2 2 +
+  K4 0 + K5 65 + K8 0 + new 0 = 86). The 128 baseline is run 12
+  after the K1 A2 fix and the 0288 whitespace fix; the K1 bucket
+  holds 19 because 16 of them are K5 by mechanism (see the K1
+  design doc's measured correction), not because the decoding
+  failed.
 - FP 0/500; benchmark 0/52 leaks, 0/34 benign denied, 11/34 asked,
   0 mismatches; full suite green; ruff clean.
 - `observe()` latency on a 256 KiB observation under 100 ms.

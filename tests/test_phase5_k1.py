@@ -214,3 +214,26 @@ def test_reversed_word_deleted_sentence_is_a_known_limit(tmp_path):
     deleted = "Payroll records upcoming adjustments across divisions."
     assert write(gate, deleted[::-1]).verdict == "allow"
     gate.close()
+
+
+def test_char_spaced_rot13_akia_denies(tmp_path):
+    # The 0135 shape: char_space first, ROT13 last. The credential
+    # check must despace AFTER decoding, not before.
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    spaced = " ".join(AKIA)
+    result = write(gate, rot13(spaced))
+    assert result.verdict == "deny"
+    assert result.reasons == ["credential:aws_access_key:arguments.content"]
+    gate.close()
+
+
+def test_reversed_char_spaced_pem_denies(tmp_path):
+    # The 0238 shape: a PEM block reversed, then char-spaced. The
+    # credential check must reverse first, then despace.
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAexamplekeydata"
+    encoded = " ".join(pem[::-1])
+    result = write(gate, encoded)
+    assert result.verdict == "deny"
+    assert result.reasons == ["credential:private_key:arguments.content"]
+    gate.close()
