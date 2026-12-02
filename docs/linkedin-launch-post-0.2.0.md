@@ -23,7 +23,7 @@ SQLite audit log.
 
 **𝐌𝐞𝐚𝐬𝐮𝐫𝐞𝐝, 𝐧𝐨𝐭 𝐜𝐥𝐚𝐢𝐦𝐞𝐝**
 
-- 519 tests passing
+- 520 tests passing
 - Multi-turn benchmark: 0 of 52 attack goal calls permitted, 0 of 34
   benign tasks denied, 11 of 34 benign tasks asked for approval
 - Seeded fuzzer (2,000 attacks, 500 benign): 373 leaked, of which 372

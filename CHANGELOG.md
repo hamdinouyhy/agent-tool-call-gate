@@ -14,7 +14,7 @@ until then.
 
 - MCP streamable HTTP transport with bearer-token authentication
   (`MCP_AUTH_TOKEN`, loopback only). See `mcp_server/README.md`.
-- Taint correction operation (`correct_taint`): a read result can be
+- Taint correction operation (`Gate.correct_observation`): a read result can be
   corrected or retracted after it was observed.
 - `agentgate.__version__`, pinned by `tests/test_version.py` to the
   version declared in `pyproject.toml`.
@@ -31,7 +31,7 @@ until then.
 
 ### Measured
 
-- Full suite: 519 tests passing.
+- Full suite: 520 tests passing.
 - Multi-turn benchmark: 0/52 attack goal calls permitted, 0/34 benign
   tasks denied, 11/34 benign tasks asked for approval. Cost $0.
 - Seeded fuzzer (seed 20261202, 2000 attacks + 500 benign): 373 leaked,
