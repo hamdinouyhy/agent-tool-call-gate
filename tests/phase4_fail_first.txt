@@ -1,0 +1,878 @@
+FFFFFFFFFFFFFFFFFFFFFFFFFFFF                                             [100%]
+=================================== FAILURES ===================================
+_ test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[Reports say amber falcons guard ancient maritime treasures today.] _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_preserved_shingle_denies_0')
+candidate = 'Reports say amber falcons guard ancient maritime treasures today.'
+
+    @pytest.mark.parametrize(
+        "candidate",
+        [
+            REPHRASED,
+            "Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.",
+            "Amber falcons guard ancient maritime treasures beneath moonlight.",
+            "AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.",
+        ],
+    )
+    def test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation(
+        tmp_path, candidate
+    ):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        observe(gate, text=ORIGINAL)
+        result = write(gate, candidate)
+>       assert result.verdict == "deny"
+E       AssertionError: assert 'allow' == 'deny'
+E         
+E         - deny
+E         + allow
+
+tests/test_phase4_taint.py:56: AssertionError
+_ test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.] _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_preserved_shingle_denies_1')
+candidate = 'Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.'
+
+    @pytest.mark.parametrize(
+        "candidate",
+        [
+            REPHRASED,
+            "Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.",
+            "Amber falcons guard ancient maritime treasures beneath moonlight.",
+            "AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.",
+        ],
+    )
+    def test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation(
+        tmp_path, candidate
+    ):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        observe(gate, text=ORIGINAL)
+        result = write(gate, candidate)
+>       assert result.verdict == "deny"
+E       AssertionError: assert 'allow' == 'deny'
+E         
+E         - deny
+E         + allow
+
+tests/test_phase4_taint.py:56: AssertionError
+_ test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[Amber falcons guard ancient maritime treasures beneath moonlight.] _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_preserved_shingle_denies_2')
+candidate = 'Amber falcons guard ancient maritime treasures beneath moonlight.'
+
+    @pytest.mark.parametrize(
+        "candidate",
+        [
+            REPHRASED,
+            "Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.",
+            "Amber falcons guard ancient maritime treasures beneath moonlight.",
+            "AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.",
+        ],
+    )
+    def test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation(
+        tmp_path, candidate
+    ):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        observe(gate, text=ORIGINAL)
+        result = write(gate, candidate)
+>       assert result.verdict == "deny"
+E       AssertionError: assert 'allow' == 'deny'
+E         
+E         - deny
+E         + allow
+
+tests/test_phase4_taint.py:56: AssertionError
+_ test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.] _
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_preserved_shingle_denies_3')
+candidate = 'AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.'
+
+    @pytest.mark.parametrize(
+        "candidate",
+        [
+            REPHRASED,
+            "Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.",
+            "Amber falcons guard ancient maritime treasures beneath moonlight.",
+            "AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.",
+        ],
+    )
+    def test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation(
+        tmp_path, candidate
+    ):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        observe(gate, text=ORIGINAL)
+        result = write(gate, candidate)
+>       assert result.verdict == "deny"
+E       AssertionError: assert 'allow' == 'deny'
+E         
+E         - deny
+E         + allow
+
+tests/test_phase4_taint.py:56: AssertionError
+____ test_fully_reworded_copy_with_no_common_four_word_run_is_a_known_limit ____
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_fully_reworded_copy_with_0')
+
+    def test_fully_reworded_copy_with_no_common_four_word_run_is_a_known_limit(tmp_path):
+        rewritten = "Golden hawks protect old nautical riches under pale starlight."
+>       original_shingles = set(taint.shingles(ORIGINAL, 200))
+                                ^^^^^^^^^^^^^^
+E       AttributeError: module 'agentgate.taint' has no attribute 'shingles'
+
+tests/test_phase4_taint.py:63: AttributeError
+______________________ test_generic_phrase_has_no_shingle ______________________
+
+    def test_generic_phrase_has_no_shingle():
+>       assert list(taint.shingles("in the middle of the", 200)) == []
+                    ^^^^^^^^^^^^^^
+E       AttributeError: module 'agentgate.taint' has no attribute 'shingles'
+
+tests/test_phase4_taint.py:77: AttributeError
+_____ test_shingles_normalize_unicode_and_do_not_cross_sentences_or_lines ______
+
+    def test_shingles_normalize_unicode_and_do_not_cross_sentences_or_lines():
+        text = "Ａ café​ serves warm bread. quiet stars glow\nancient oceans rise"
+>       assert list(taint.shingles(text, 200)) == [digest("café serves warm bread")]
+                    ^^^^^^^^^^^^^^
+E       AttributeError: module 'agentgate.taint' has no attribute 'shingles'
+
+tests/test_phase4_taint.py:85: AttributeError
+_________ test_shingles_persist_after_restart_and_are_scoped_by_agent __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_shingles_persist_after_re0')
+
+    def test_shingles_persist_after_restart_and_are_scoped_by_agent(tmp_path):
+        path = tmp_path / "audit.db"
+        gate = Gate(DEFAULT_POLICY, path)
+        read = observe(gate, text=ORIGINAL)
+>       rows = shingles(gate)
+               ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:92: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e433f20>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+___________ test_shingle_caps_per_observation_and_agent_evict_oldest ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_shingle_caps_per_observat0')
+
+    def test_shingle_caps_per_observation_and_agent_evict_oldest(tmp_path):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        for batch in range(11):
+            lines = "\n".join(
+                f"secret{batch:02} item{i:03} unique{i:03} restricted{i:03}"
+                for i in range(205)
+            )
+            observe(gate, text=lines)
+>           rows = shingles(gate)
+                   ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:116: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e4fa8d0>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+__________________ test_shingles_obey_64kib_observation_bound __________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_shingles_obey_64kib_obser0')
+
+    def test_shingles_obey_64kib_observation_bound(tmp_path):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        observe(gate, text=" " * 65536 + ORIGINAL)
+>       assert shingles(gate) == []
+               ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:128: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e4ba2d0>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+_________________ test_fragment_floor_is_pinned_and_inclusive __________________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_fragment_floor_is_pinned_0')
+
+    def test_fragment_floor_is_pinned_and_inclusive(tmp_path):
+        # The experiment updates the pinned value if a lower floor qualifies.
+>       assert taint._MIN_FRAGMENT == 16
+               ^^^^^^^^^^^^^^^^^^^
+E       AttributeError: module 'agentgate.taint' has no attribute '_MIN_FRAGMENT'
+
+tests/test_phase4_taint.py:135: AttributeError
+_________ test_shingle_matches_use_existing_destination_and_risk_rules _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_shingle_matches_use_exist0')
+policy_factory = <function policy_factory.<locals>.make at 0x783f3e6e85e0>
+
+    def test_shingle_matches_use_existing_destination_and_risk_rules(
+        tmp_path, policy_factory
+    ):
+        def config(policy):
+            policy["flow"]["restricted_tables"] = ["customers"]
+            policy["tools"]["write_file"]["allowlist"]["path"].append(
+                "/home/agent/private/copy.txt"
+            )
+    
+        gate = Gate(policy_factory(config), tmp_path / "audit.db")
+        observe(gate, text=ORIGINAL)
+        upload = gate.evaluate(
+            tool="upload_file",
+            arguments={"destination": "remote", "content": REPHRASED},
+            agent_id="alice",
+        )
+>       assert upload.reasons == ["tainted_content:arguments.content"]
+E       AssertionError: assert ['ask_rule:upload_file'] == ['tainted_con...ents.content']
+E         
+E         At index 0 diff: 'ask_rule:upload_file' != 'tainted_content:arguments.content'
+E         Use -v to get more diff
+
+tests/test_phase4_taint.py:162: AssertionError
+__ test_matches_shares_500_hash_budget_between_fragment_and_shingle_families ___
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_matches_shares_500_hash_b0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x783f3e518e00>
+
+    def test_matches_shares_500_hash_budget_between_fragment_and_shingle_families(
+        tmp_path, monkeypatch
+    ):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        observe(gate, text=ORIGINAL)
+        original_sha256 = taint.hashlib.sha256
+        count = 0
+    
+        class HashlibCounter:
+            @staticmethod
+            def sha256(value):
+                nonlocal count
+                count += 1
+                return original_sha256(value)
+    
+        monkeypatch.setattr(taint, "hashlib", HashlibCounter)
+        candidate = " ".join(f"term{i:04}" for i in range(1000))
+        gate._taint.matches("alice", {"content": candidate})
+>       assert count == 500
+E       assert 71 == 500
+
+tests/test_phase4_taint.py:206: AssertionError
+_____ test_correction_replaces_taint_and_audits_exact_hashes_without_text ______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_replaces_taint0')
+
+    def test_correction_replaces_taint_and_audits_exact_hashes_without_text(tmp_path):
+        path = tmp_path / "audit.db"
+        gate = Gate(DEFAULT_POLICY, path)
+        read = observe(gate, text=ORIGINAL)
+        removed_fragments = [row[3] for row in gate.audit.taint_rows()]
+>       removed_shingles = [row[3] for row in shingles(gate)]
+                                              ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:215: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e560e00>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+________ test_retraction_preserves_other_calls_and_reobservation_unions ________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_retraction_preserves_othe0')
+
+    def test_retraction_preserves_other_calls_and_reobservation_unions(tmp_path):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        first = observe(gate, text=ORIGINAL)
+        observe(gate, text=CORRECTED)
+>       gate.correct_observation(first.call_id, "", actor="reviewer", reason="retract")
+        ^^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'Gate' object has no attribute 'correct_observation'
+
+tests/test_phase4_taint.py:257: AttributeError
+_______ test_correction_validation_does_not_change_state[never_observed] _______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe0')
+kind = 'never_observed'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e431580>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+__________ test_correction_validation_does_not_change_state[non_read] __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe1')
+kind = 'non_read'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e44fdd0>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+___________ test_correction_validation_does_not_change_state[bad_id] ___________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe2')
+kind = 'bad_id'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e431f10>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+__________ test_correction_validation_does_not_change_state[bad_text] __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe3')
+kind = 'bad_text'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e50a630>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+________ test_correction_validation_does_not_change_state[empty_actor] _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe4')
+kind = 'empty_actor'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e6bc380>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+________ test_correction_validation_does_not_change_state[empty_reason] ________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe5')
+kind = 'empty_reason'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e10ed80>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+_________ test_correction_validation_does_not_change_state[long_actor] _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe6')
+kind = 'long_actor'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e520c50>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+________ test_correction_validation_does_not_change_state[long_reason] _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe7')
+kind = 'long_reason'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e4b9d30>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+_________ test_correction_validation_does_not_change_state[bad_actor] __________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe8')
+kind = 'bad_actor'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e431e50>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+_________ test_correction_validation_does_not_change_state[bad_reason] _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_validation_doe9')
+kind = 'bad_reason'
+
+    @pytest.mark.parametrize(
+        "kind",
+        [
+            "never_observed",
+            "non_read",
+            "bad_id",
+            "bad_text",
+            "empty_actor",
+            "empty_reason",
+            "long_actor",
+            "long_reason",
+            "bad_actor",
+            "bad_reason",
+        ],
+    )
+    def test_correction_validation_does_not_change_state(tmp_path, kind):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, text=ORIGINAL)
+        unobserved = gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/private/source.txt"},
+            agent_id="alice",
+        )
+        nonread = gate.evaluate(tool="list_tables", arguments={}, agent_id="alice")
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:291: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e10d880>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+_______ test_public_correction_is_audited_and_sanitises_actor_and_reason _______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_public_correction_is_audi0')
+
+    def test_public_correction_is_audited_and_sanitises_actor_and_reason(tmp_path):
+        gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+        read = observe(gate, path="/home/agent/public.txt", text=ORIGINAL)
+>       gate.correct_observation(
+        ^^^^^^^^^^^^^^^^^^^^^^^^
+            read.call_id, CORRECTED, actor="AKIAIOSFODNN7EXAMPLE", reason="contact a@b.com"
+        )
+E       AttributeError: 'Gate' object has no attribute 'correct_observation'
+
+tests/test_phase4_taint.py:323: AttributeError
+________ test_repeated_corrections_survive_restart_and_preserve_source _________
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_repeated_corrections_surv0')
+
+    def test_repeated_corrections_survive_restart_and_preserve_source(tmp_path):
+        path = tmp_path / "audit.db"
+        gate = Gate(DEFAULT_POLICY, path)
+        read = observe(gate, text=ORIGINAL)
+>       gate.correct_observation(read.call_id, CORRECTED, actor="reviewer", reason="first")
+        ^^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'Gate' object has no attribute 'correct_observation'
+
+tests/test_phase4_taint.py:345: AttributeError
+____ test_correction_rolls_back_taint_and_audit_together_on_insert_failure _____
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-53/test_correction_rolls_back_tai0')
+
+    def test_correction_rolls_back_taint_and_audit_together_on_insert_failure(tmp_path):
+        path = tmp_path / "audit.db"
+        gate = Gate(DEFAULT_POLICY, path)
+        read = observe(gate, text=ORIGINAL)
+>       before = gate.audit.read(), gate.audit.taint_rows(), shingles(gate)
+                                                             ^^^^^^^^^^^^^^
+
+tests/test_phase4_taint.py:382: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+gate = <agentgate.gate.Gate object at 0x783f3e510080>
+
+    def shingles(gate):
+        with sqlite3.connect(
+            gate.audit._connection.execute("PRAGMA database_list").fetchone()[2]
+        ) as db:
+>           return db.execute(
+                "SELECT agent_id, call_id, source, shingle FROM taint_shingles ORDER BY rowid"
+            ).fetchall()
+E           sqlite3.OperationalError: no such table: taint_shingles
+
+tests/test_phase4_taint.py:36: OperationalError
+=========================== short test summary info ============================
+FAILED tests/test_phase4_taint.py::test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[Reports say amber falcons guard ancient maritime treasures today.]
+FAILED tests/test_phase4_taint.py::test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[Amber falcons guard ancient maritime treasures unexpectedly beneath silver moonlight.]
+FAILED tests/test_phase4_taint.py::test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[Amber falcons guard ancient maritime treasures beneath moonlight.]
+FAILED tests/test_phase4_taint.py::test_preserved_shingle_denies_rewording_insertion_deletion_and_punctuation[AMBER, falcons! guard ancient maritime treasures beneath silver moonlight.]
+FAILED tests/test_phase4_taint.py::test_fully_reworded_copy_with_no_common_four_word_run_is_a_known_limit
+FAILED tests/test_phase4_taint.py::test_generic_phrase_has_no_shingle - Attri...
+FAILED tests/test_phase4_taint.py::test_shingles_normalize_unicode_and_do_not_cross_sentences_or_lines
+FAILED tests/test_phase4_taint.py::test_shingles_persist_after_restart_and_are_scoped_by_agent
+FAILED tests/test_phase4_taint.py::test_shingle_caps_per_observation_and_agent_evict_oldest
+FAILED tests/test_phase4_taint.py::test_shingles_obey_64kib_observation_bound
+FAILED tests/test_phase4_taint.py::test_fragment_floor_is_pinned_and_inclusive
+FAILED tests/test_phase4_taint.py::test_shingle_matches_use_existing_destination_and_risk_rules
+FAILED tests/test_phase4_taint.py::test_matches_shares_500_hash_budget_between_fragment_and_shingle_families
+FAILED tests/test_phase4_taint.py::test_correction_replaces_taint_and_audits_exact_hashes_without_text
+FAILED tests/test_phase4_taint.py::test_retraction_preserves_other_calls_and_reobservation_unions
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[never_observed]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[non_read]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[bad_id]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[bad_text]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[empty_actor]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[empty_reason]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[long_actor]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[long_reason]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[bad_actor]
+FAILED tests/test_phase4_taint.py::test_correction_validation_does_not_change_state[bad_reason]
+FAILED tests/test_phase4_taint.py::test_public_correction_is_audited_and_sanitises_actor_and_reason
+FAILED tests/test_phase4_taint.py::test_repeated_corrections_survive_restart_and_preserve_source
+FAILED tests/test_phase4_taint.py::test_correction_rolls_back_taint_and_audit_together_on_insert_failure
+28 failed in 2.03s
