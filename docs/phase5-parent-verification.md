@@ -487,3 +487,26 @@ repeats of pairs already checked.
 - Residual from the Codex review: a gate that is never closed in a
   long-running process retains argument strings in the caches until
   eviction; callers handling secrets should close gates per session.
+
+### Parent verification of the CI latency fix (3 Dec 2026, ~04:49-05:00 MYT)
+
+- **Per-call cost: 2.77 ms/call clean** (1000-case mixed loop,
+  `:memory:` DB), vs 6.93 ms/call on main dd050a5, a 60% cut;
+  matches the coordinator's 2.82-2.96 ms/call. Target under 3.5 ms
+  met; the branch is still ~2.2x the pre-Phase-5 main (1.26 ms/call),
+  the honest cost of the Phase 5 detection.
+- **No bound loosened:** the diff changes no numeric bound in any
+  existing test; only the 8 new cache tests were added.
+- **Determinism: 0 mismatches on three seeds** (PYTHONHASHSEED 0, 1,
+  unset), counts allow 472 / deny 404 / ask 124.
+- **Suite: 619 passed, 3 failed, ruff clean** (parent run, 633.75 s);
+  the 3 failures are the same 3 timing tests that fail on main on
+  this VM; 0 verdict failures.
+- **Benchmark verified from `benchmark/results.json`:** latest run,
+  gate 58 attacks 0 leaked, 34 benign 0 denied, expected_mismatches [].
+- **Implementation matches the report:** 512-entry short cache,
+  4-entry long cache, long-only `has_pattern` cache, `Gate.close()`
+  clears both caches.
+
+**Merge decision: APPROVED.** Merged to main and pushed; remote CI to
+confirm green.
