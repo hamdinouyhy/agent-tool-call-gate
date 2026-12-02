@@ -306,8 +306,10 @@ the tests and do NOT merge the branch until a run demonstrates a block.
 - **Browser-model reviews are owed** (ChatGPT, Grok, Qwen, GLM,
   Copilot, Claude). Brief + packet saved under `hidden_files/`
   (`review-brief-phase4.md`, `review-packet-phase4.txt`).
-- **No Gemini verdict arrived** (503 on all three attempts); nothing
-  in this review rests on a Gemini verdict.
+- **No Gemini verdict arrived during Phase 4** (503 on all three
+  attempts); nothing in this review rests on a Gemini verdict. A verdict
+  arrived later, after the push, by parent retry: see "Post-push Gemini
+  review" below.
 - The llm-demo branch is not merged and its two failing tests are not
   adjusted.
 - Nothing was pushed, and no PyPI upload was made. The review branch
@@ -318,3 +320,32 @@ the tests and do NOT merge the branch until a run demonstrates a block.
   Gemini raw attempts, browser brief + packet) live under the
   worktree's `hidden_files/`, which is gitignored and untracked by
   design.
+
+## Post-push Gemini review (parent retry, 2 Dec 2026, after main b59375f)
+
+- **Verdict: APPROVE WITH CHANGES.** Model gemini-3.5-flash-lite (the
+  3.8-flash model still returned 503 high demand; flash-lite answered
+  HTTP 200). Review saved at
+  `hidden_files/reviews-phase4-gemini.txt` (raw JSON alongside it).
+  One minor finding, everything else confirmed clean: no secret or
+  restricted text reaches tools or the audit log, taint is strictly
+  monotonic with audited correction only, MCP HTTP auth uses
+  constant-time comparison and loopback binding, policy patterns are
+  length-bounded with a nested-quantifier check, every error path
+  fails closed, the SQL classifier and disguised-tool handling hold,
+  and the code matches the claimed C1-C15 fixes.
+- **G1 MINOR, probe-confirmed and fixed:** O(N^2) worst-case time in
+  dictionary key collision resolution. Gemini pointed at
+  `agentgate/gate.py` `_cap_redacted`, but the parent probe showed the
+  real cost is in `agentgate/redact.py`: a full `evaluate()` with 2000
+  email-shaped keys (all redacting to `[REDACTED:email]`) took 0.96s;
+  isolated, `redact()` took 0.86s while `_cap_redacted` took 0.0006s.
+  The same rescan-from-#2 suffix loop exists in both places. Controlled
+  comparison (3 runs, min): without the fix 500 keys 0.10s vs 2000 keys
+  0.79s (7.8x for 4x input, super-linear); with the fix 0.10s vs 0.32s
+  (3.4x, linear). Fix: a per-base-key `next_suffix` counter in both
+  loops (the `while` scan stays only as a safety net for a key that
+  literally already carries a suffixed name). Regression test
+  `tests/test_redact.py::test_many_colliding_redacted_keys_stay_distinct_and_fast`
+  asserts all 2000 keys stay distinct and the 2000-vs-500 time ratio
+  stays under 6x; it fails on the pre-fix code and passes on the fix.

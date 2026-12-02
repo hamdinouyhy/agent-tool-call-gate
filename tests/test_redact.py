@@ -135,3 +135,34 @@ def test_redacted_keys_that_collide_stay_distinct():
     assert set(result.values()) == {"first", "second"}
     assert all(key.startswith("[REDACTED:email") for key in result)
     assert len(set(result)) == 2
+
+
+def test_many_colliding_redacted_keys_stay_distinct_and_fast():
+    import time
+
+    from agentgate import Policy
+    from agentgate.redact import redact
+
+    policy = Policy.load(DEFAULT_POLICY)
+    original = {f"user{i}@example.com": f"value-{i}" for i in range(2000)}
+    started = time.perf_counter()
+    result = redact(original, policy)
+    elapsed = time.perf_counter() - started
+    assert len(result) == 2000
+    assert len(set(result)) == 2000
+    assert set(result.values()) == {f"value-{i}" for i in range(2000)}
+    assert all(key.startswith("[REDACTED:email") for key in result)
+    # Collision resolution must scale linearly, not quadratically: with the
+    # old rescan-from-#2 suffix loop, 2000 colliding keys took 0.79s against
+    # 0.10s for 500 (7.8x for 4x input); with the per-key counter it takes
+    # 0.32s against 0.10s (3.4x). The ratio is load-robust because both
+    # measurements slow together; the absolute cap guards against a blowup.
+    small = {f"user{i}@example.com": f"value-{i}" for i in range(500)}
+    started = time.perf_counter()
+    redact(small, policy)
+    small_elapsed = time.perf_counter() - started
+    assert elapsed < 6 * max(small_elapsed, 0.01), (
+        f"collision resolution is super-linear: 2000 keys {elapsed:.3f}s "
+        f"vs 500 keys {small_elapsed:.3f}s"
+    )
+    assert elapsed < 2.0, f"redacting 2000 colliding keys took {elapsed:.3f}s"

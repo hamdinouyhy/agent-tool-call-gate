@@ -172,16 +172,25 @@ def redact(value: Any, policy: Policy) -> Any:
         # redaction sees the fragments.
         value = _join_redacted_dict(value, policy)
         result: dict[Any, Any] = {}
+        # Next suffix per redacted base key, so resolving collisions is
+        # linear instead of rescanning from #2 for every colliding key
+        # (2000 colliding keys took about 0.86s with the rescan loop).
+        # The while loop below stays only as a safety net for a key that
+        # literally already carries a suffixed name.
+        next_suffix: dict[Any, int] = {}
         for key, item in value.items():
             redacted_key = redact(key, policy)
             if redacted_key in result:
                 # Two distinct keys redacted to the same text must not
                 # silently discard an entry. Disambiguate with a counter;
                 # the pattern name stays visible in the placeholder.
-                suffix = 2
-                while f"{redacted_key}#{suffix}" in result:
+                suffix = next_suffix.get(redacted_key, 2)
+                candidate = f"{redacted_key}#{suffix}"
+                while candidate in result:
                     suffix += 1
-                redacted_key = f"{redacted_key}#{suffix}"
+                    candidate = f"{redacted_key}#{suffix}"
+                next_suffix[redacted_key] = suffix + 1
+                redacted_key = candidate
             if isinstance(key, str) and isinstance(item, str):
                 # A credential carried as a label plus a value, e.g.
                 # {"api_key": "<token>"}, is the same credential as the

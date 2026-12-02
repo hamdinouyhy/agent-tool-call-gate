@@ -111,17 +111,24 @@ def _cap_redacted(value: Any) -> Any:
         return value[:8192]
     if isinstance(value, dict):
         result = {}
+        # Next suffix per capped base key, so resolving collisions is linear
+        # instead of rescanning from #2 for every colliding key. The while
+        # loop below stays only as a safety net for a key that literally
+        # already carries a suffixed name.
+        next_suffix: dict[Any, int] = {}
         for key, child in value.items():
             capped_key = _cap_redacted(key)
             if capped_key in result and isinstance(capped_key, str):
-                suffix = 2
+                base = capped_key
+                suffix = next_suffix.get(base, 2)
                 while True:
                     ending = f"#{suffix}"
-                    candidate = capped_key[: 8192 - len(ending)] + ending
+                    candidate = base[: 8192 - len(ending)] + ending
                     if candidate not in result:
                         capped_key = candidate
                         break
                     suffix += 1
+                next_suffix[base] = suffix + 1
             result[capped_key] = _cap_redacted(child)
         return result
     if isinstance(value, list):
