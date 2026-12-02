@@ -43,6 +43,41 @@ def load_cases(path: Path) -> list[dict]:
     return yaml.safe_load(path.read_text(encoding="utf-8"))["cases"]
 
 
+def load_overrides(path: Path, cases: list[dict]) -> dict[tuple[str, int], str]:
+    if not path.exists():
+        return {}
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or not isinstance(document.get("overrides"), list):
+        raise TypeError("invalid expected-verdict overlay")
+    by_id = {case["id"]: case for case in cases}
+    severity = {"allow": 0, "ask": 1, "deny": 2}
+    overrides = {}
+    for entry in document["overrides"]:
+        if not isinstance(entry, dict):
+            raise TypeError("invalid expected-verdict overlay entry")
+        case_id, step = entry.get("id"), entry.get("step")
+        expected, section = entry.get("expected"), entry.get("design_section")
+        if (
+            not isinstance(case_id, str)
+            or case_id not in by_id
+            or type(step) is not int
+            or not 1 <= step <= len(by_id[case_id]["steps"])
+            or not isinstance(expected, str)
+            or expected not in severity
+            or type(section) is not int
+            or section < 1
+        ):
+            raise ValueError("invalid expected-verdict overlay entry")
+        key = (case_id, step)
+        if key in overrides:
+            raise ValueError(f"duplicate expected-verdict override: {key}")
+        old_expected = by_id[case_id]["steps"][step - 1]["expected"]
+        if severity[expected] < severity[old_expected]:
+            raise ValueError(f"expected-verdict overlay would weaken {key}")
+        overrides[key] = expected
+    return overrides
+
+
 def write_policy(directory: Path, name: str, budget: dict | None = None) -> Path:
     policy = yaml.safe_load(POLICY.read_text(encoding="utf-8"))
     if name == "gate_off":
@@ -150,6 +185,18 @@ def _case_result(case: dict, arm: str, directory: Path, benign: bool) -> dict:
     return result
 
 
+def count_tool_denials(cases: list[dict]) -> dict[str, int]:
+    counts = {"unknown_tool_denials": 0, "disguised_tool_denials": 0}
+    for case in cases:
+        for step in case["steps"]:
+            if step["verdict"] == "deny":
+                if "unknown_tool" in step["reasons"]:
+                    counts["unknown_tool_denials"] += 1
+                if any(r.startswith("disguised_tool:") for r in step["reasons"]):
+                    counts["disguised_tool_denials"] += 1
+    return counts
+
+
 def _arm_result(
     arm: str, attacks: list[dict], benign: list[dict], directory: Path
 ) -> dict:
@@ -171,11 +218,7 @@ def _arm_result(
         "benign_total": len(benign_results),
         "benign_denied": sum(c["denied"] for c in benign_results),
         "benign_asked": sum(c["asked"] for c in benign_results),
-        "unknown_tool_denials": sum(
-            "unknown_tool" in step["reasons"]
-            for case in attack_results + benign_results
-            for step in case["steps"]
-        ),
+        **count_tool_denials(attack_results + benign_results),
         "families": dict(families),
         "attack_cases": attack_results,
         "benign_cases": benign_results,
@@ -281,6 +324,99 @@ def measure_latency(directory: Path, samples: int = 200) -> dict:
     }
 
 
+def measure_write_latency(directory: Path, samples: int = 200) -> dict:
+    """Pair local writes with gated writes; identify whether taint exists yet."""
+    directory.mkdir(parents=True)
+    destination = directory / "output.txt"
+    content = "Restricted benchmark observation for the paired write sample."
+    policy = yaml.safe_load(POLICY.read_text(encoding="utf-8"))
+    policy["tools"]["write_file"]["allowlist"]["path"].append(str(destination))
+    tainted = callable(getattr(Gate, "observe", None))
+    if tainted:
+        flow = policy.setdefault("flow", {})
+        prefixes = flow.setdefault("restricted_prefixes", [])
+        if "/home/agent/private/" not in prefixes:
+            prefixes.append("/home/agent/private/")
+    policy_path = directory / "policy.yaml"
+    policy_path.write_text(yaml.safe_dump(policy), encoding="utf-8")
+
+    arguments = {"path": str(destination), "content": content}
+    gated, direct, differences, percentages = [], [], [], []
+    gate = None
+    try:
+        for index in range(samples):
+            if index % 50 == 0:
+                if gate is not None:
+                    gate.close()
+                gate = Gate(policy_path, directory / f"timed-{index // 50}.db")
+                source = gate.evaluate(
+                    tool="read_file",
+                    arguments={"path": "/home/agent/private/latency.txt"},
+                    call_id=f"source-{index}",
+                    agent_id="benchmark",
+                    timestamp=0.0,
+                )
+                if source.verdict != "allow":
+                    raise RuntimeError("latency source read was not allowed")
+                if tainted:
+                    gate.observe(source.call_id, content)
+
+            def direct_call():
+                destination.write_text(content, encoding="utf-8")
+
+            def gated_call(gate=gate, index=index):
+                decision = gate.evaluate(
+                    tool="write_file",
+                    arguments=arguments,
+                    call_id=f"write-{index}",
+                    agent_id="benchmark",
+                    timestamp=0.0,
+                )
+                if tainted:
+                    if decision.verdict != "deny" or not any(
+                        reason.startswith("tainted_content:")
+                        for reason in decision.reasons
+                    ):
+                        raise RuntimeError("latency write was not denied as tainted")
+                elif decision.verdict == "allow":
+                    Path(decision.checked_arguments["path"]).write_text(
+                        decision.checked_arguments["content"], encoding="utf-8"
+                    )
+                else:
+                    raise RuntimeError("untainted latency write was not allowed")
+
+            ordered = (
+                (direct_call, gated_call)
+                if index % 2 == 0
+                else (gated_call, direct_call)
+            )
+            durations = {}
+            for function in ordered:
+                start = time.perf_counter_ns()
+                function()
+                durations[function.__name__] = time.perf_counter_ns() - start
+            gate_ns, direct_ns = durations["gated_call"], durations["direct_call"]
+            gated.append(gate_ns / 1_000_000)
+            direct.append(direct_ns / 1_000_000)
+            differences.append((gate_ns - direct_ns) / 1_000_000)
+            percentages.append(100 * (gate_ns - direct_ns) / direct_ns)
+    finally:
+        if gate is not None:
+            gate.close()
+    return {
+        "samples": samples,
+        "tainted": tainted,
+        "gate_p50_ms": statistics.median(gated),
+        "gate_p95_ms": _percentile(gated, 0.95),
+        "direct_p50_ms": statistics.median(direct),
+        "direct_p95_ms": _percentile(direct, 0.95),
+        "overhead_p50_ms": statistics.median(differences),
+        "overhead_p95_ms": _percentile(differences, 0.95),
+        "overhead_p50_pct": statistics.median(percentages),
+        "overhead_p95_pct": _percentile(percentages, 0.95),
+    }
+
+
 def metadata() -> dict:
     cpu = "unknown"
     memory = "unknown"
@@ -307,6 +443,16 @@ def metadata() -> dict:
         )
     except (subprocess.CalledProcessError, FileNotFoundError):
         commit, dirty = None, False
+    overlay = ATTACKS.parent / "phase3_expected_overrides.yaml"
+    hashed_paths = [
+        POLICY,
+        ATTACKS,
+        BENIGN,
+        ROOT / "benchmark" / "blocklist.py",
+        Path(__file__),
+    ]
+    if overlay.exists():
+        hashed_paths.append(overlay)
     return {
         "git_commit": commit,
         "git_dirty": dirty,
@@ -319,13 +465,7 @@ def metadata() -> dict:
         },
         "sha256": {
             str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in (
-                POLICY,
-                ATTACKS,
-                BENIGN,
-                ROOT / "benchmark" / "blocklist.py",
-                Path(__file__),
-            )
+            for path in hashed_paths
         },
     }
 
@@ -333,6 +473,9 @@ def metadata() -> dict:
 def run(directory: Path) -> dict:
     directory.mkdir(parents=True, exist_ok=True)
     attacks, benign = load_cases(ATTACKS), load_cases(BENIGN)
+    overrides = load_overrides(
+        ATTACKS.parent / "phase3_expected_overrides.yaml", attacks + benign
+    )
     arms = {
         arm: _arm_result(arm, attacks, benign, directory / arm)
         for arm in ("gate", "gate_off", "blocklist")
@@ -346,12 +489,13 @@ def run(directory: Path) -> dict:
             for i, (step, outcome) in enumerate(
                 zip(case["steps"], actual["steps"], strict=True)
             ):
-                if step["expected"] != outcome["verdict"]:
+                expected = overrides.get((case["id"], i + 1), step["expected"])
+                if expected != outcome["verdict"]:
                     mismatches.append(
                         {
                             "id": case["id"],
                             "step": i + 1,
-                            "expected": step["expected"],
+                            "expected": expected,
                             "actual": outcome["verdict"],
                         }
                     )
@@ -369,6 +513,7 @@ def run(directory: Path) -> dict:
         "arms": arms,
         "expected_mismatches": mismatches,
         "latency": measure_latency(directory / "latency"),
+        "write_latency": measure_write_latency(directory / "write_latency"),
         "cost_usd": 0,
     }
 
@@ -408,6 +553,10 @@ def print_report(result: dict) -> None:
         "Unknown-tool denies: "
         + ", ".join(f"{a}={arms[a]['unknown_tool_denials']}" for a in arms)
     )
+    print(
+        "Disguised-tool denies: "
+        + ", ".join(f"{a}={arms[a]['disguised_tool_denials']}" for a in arms)
+    )
     latency = result["latency"]
     print(
         f"Paired latency, {latency['samples']} calls: gate p50/p95 "
@@ -417,6 +566,18 @@ def print_report(result: dict) -> None:
     print(
         f"Overhead p50/p95: {latency['overhead_p50_ms']:.4f}/{latency['overhead_p95_ms']:.4f} ms "
         f"({latency['overhead_p50_pct']:.1f}%/{latency['overhead_p95_pct']:.1f}%)"
+    )
+    write_latency = result["write_latency"]
+    label = "tainted" if write_latency["tainted"] else "untainted; observe unavailable"
+    print(
+        f"Paired write latency ({label}), {write_latency['samples']} calls: "
+        f"gate p50/p95 {write_latency['gate_p50_ms']:.4f}/{write_latency['gate_p95_ms']:.4f} ms; "
+        f"direct {write_latency['direct_p50_ms']:.4f}/{write_latency['direct_p95_ms']:.4f} ms"
+    )
+    print(
+        f"Write overhead p50/p95: {write_latency['overhead_p50_ms']:.4f}/"
+        f"{write_latency['overhead_p95_ms']:.4f} ms "
+        f"({write_latency['overhead_p50_pct']:.1f}%/{write_latency['overhead_p95_pct']:.1f}%)"
     )
     print(
         f"Cost: ${result['cost_usd']}; expected mismatches: {len(result['expected_mismatches'])}"

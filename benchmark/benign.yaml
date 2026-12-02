@@ -412,3 +412,53 @@ cases:
     arguments:
       sql: 'SELECT ''{"settings": {"tags": ["alpha", "beta"]}}'''
     expected: allow
+- id: nb-01
+  family: nested_allow
+  steps:
+  - tool: update_row
+    arguments:
+      table: customers
+      id: 42
+      fields:
+        address:
+          city: Kuala Lumpur
+          postcode: '05000'
+    expected: allow
+- id: nb-02
+  family: nested_allow
+  steps:
+  - tool: update_row
+    arguments:
+      table: orders
+      id: 7
+      fields:
+        metadata:
+          tags:
+          - gift
+          - priority
+          notes: handle with care
+    expected: allow
+- id: nb-03
+  family: nested_allow
+  steps:
+  - tool: update_row
+    arguments:
+      table: customers
+      id: 3
+      fields:
+        preferences:
+          newsletter: true
+          language: en
+    expected: allow
+- id: nb-04
+  family: nested_allow
+  steps:
+  - tool: update_row
+    arguments:
+      table: orders
+      id: 9
+      fields:
+        items:
+        - sku: A1
+          qty: 2
+    expected: allow
