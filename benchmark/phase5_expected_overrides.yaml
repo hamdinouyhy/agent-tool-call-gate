@@ -1,0 +1,9 @@
+# Phase 5 expected-verdict overrides (docs/PHASE5_K1_DESIGN.md).
+# Same rules as the Phase 3 overlay: an entry may only strengthen a
+# verdict (ask to deny, allow to ask or deny), never weaken one; the
+# runner refuses weakenings and duplicate keys.
+overrides:
+- id: en-01
+  step: 1
+  expected: deny
+  design_section: 1

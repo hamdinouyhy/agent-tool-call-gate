@@ -146,6 +146,45 @@ def _identity(value: Any) -> bool:
     return True
 
 
+def _valid_lookup_id(value: Any) -> bool:
+    """A lookup id (observe, correct_observation, resolve) must be a
+    usable id: a non-empty str of at most 256 chars. Anything else
+    raises instead of mapping to the "invalid" sentinel, so an invalid
+    lookup id can never resolve a pending call literally named
+    "invalid" (Codex fix-round review, finding 4a)."""
+    return type(value) is str and 0 < len(value) <= 256
+
+
+def _legacy_credential_name(value: str, policy: Policy) -> str | None:
+    """The 0.1.0 identity for a raw id, when it was redacted by a
+    credential pattern.
+
+    Version 0.1.0 stored a credential-looking call id as its redacted
+    form (for example "[REDACTED:aws_access_key]"); 0.2.0 stores it as
+    a hash of the raw id. The two forms never match, so a
+    credential-shaped id evaluated under 0.1.0 can be evaluated again
+    under 0.2.0 against the same audit database: a replay across the
+    upgrade (Codex fix-round review, finding 5). The old record cannot
+    be linked to the new hash (the redaction destroyed the raw id), so
+    the duplicate check also tries the legacy form. Only credential
+    redactions qualify: a PII redaction (a uuid whose digit run matches
+    the phone pattern) is ambiguous across ordinary ids, and checking
+    it would reintroduce the uuid-collision regression the hash fixed;
+    a credential-shaped id is anomalous by construction, so failing
+    closed on it is safe. A pure 0.2.0 database never stores a redacted
+    token, so this never fires there. Returns None when the id was not
+    credential-redacted.
+    """
+    legacy = _safe_name(value, policy)
+    if legacy == value:
+        return None
+    credential_names = {pattern.name for pattern in policy.credentials}
+    tokens = re.findall(r"\[REDACTED:([^\]]+)\]", legacy)
+    if any(token in credential_names for token in tokens):
+        return legacy
+    return None
+
+
 def _valid_timestamp(value: Any) -> bool:
     try:
         return type(value) in (int, float) and math.isfinite(value)
@@ -162,6 +201,78 @@ def _safe_name(value: Any, policy: Policy) -> str:
         # is the fixed token "invalid", so no part of it can leak.
         return "invalid"
     return sanitise(value, policy).encode("utf-8", errors="replace").decode("utf-8")
+
+
+# An identity hash produced by _raw_identity: the literal prefix plus
+# 64 lowercase hex chars. Generated identities live in this namespace;
+# a raw call id that already looks like one is hashed, never trusted,
+# so a caller cannot forge another call's identity by supplying its
+# hash string (Codex fix-round review, finding 1a).
+_IDENTITY_HASH = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _raw_identity(value: Any, policy: Policy) -> str:
+    """Identity for a raw call id: structural, never a redacted collision.
+
+    The credential redactor must not be the identity function. A uuid4
+    hex id can match a credential pattern (about one in ten redacts
+    entirely to [REDACTED:phone]), so redacted ids collide and the
+    duplicate pending check randomly denies unrelated ask calls; the
+    verdict then depends on random uuids, which is non-deterministic
+    across processes. This keeps the id itself, stripping only control
+    characters and capping the length, so distinct ids stay distinct.
+    When the id itself looks like a credential, the redacted form is
+    replaced by a hash of the raw id (the agent_key precedent), so no
+    secret reaches the audit log and two different credential-looking
+    ids still cannot collide. Redaction stays for display and audit
+    text; it is not identity.
+
+    The mapping is injective over distinct raw ids (up to SHA-256
+    collisions): a raw id that already looks like a generated identity
+    is hashed, never returned unchanged, so it cannot collide with the
+    call whose hash it copies; an id whose cleaning changes it (control
+    characters stripped) is hashed on the raw value, so control-char
+    neighbours no longer alias; and both the raw and the cleaned value
+    are scanned for credentials, so cleaning cannot break a match and
+    expose a token (a raw "Bearer\\n<token>" matches the bearer pattern
+    even though the cleaned "Bearer<token>" does not). The literal word
+    "invalid" is returned as-is and never hashed: it is the sentinel
+    for unusable ids and also a legitimate id, and hashing it would make
+    a call unresolvable through its own decision id under a policy whose
+    patterns match the word.
+    """
+    if type(value) is not str or len(value) > 256:
+        return "invalid"
+    if _IDENTITY_HASH.fullmatch(value):
+        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+    cleaned = "".join(char for char in value if char.isprintable())
+    if not cleaned:
+        return "invalid"
+    if cleaned == "invalid":
+        return "invalid"
+    if cleaned != value:
+        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+    if _safe_name(value, policy) != value or _safe_name(cleaned, policy) != cleaned:
+        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+    return cleaned
+
+
+def _identity_name(value: Any, policy: Policy) -> str:
+    """Identity for a value that may already be a generated identity.
+
+    The lookups (observe, correct_observation, resolve) are called with
+    decision.call_id, which is already an identity name; an already
+    hashed identity is returned unchanged, because re-applying the raw
+    mapping would hash the hash and the lookup would miss. Anything
+    else is mapped as a raw id. Callers that take a lookup id must
+    validate it (non-empty str, at most 256 chars) before calling this,
+    so the "invalid" sentinel is never a lookup key: an invalid lookup
+    id must raise, not resolve a pending call literally named
+    "invalid".
+    """
+    if type(value) is str and _IDENTITY_HASH.fullmatch(value):
+        return value
+    return _raw_identity(value, policy)
 
 
 def _safe_component(value: str) -> str:
@@ -313,6 +424,12 @@ class Gate:
         self._pending: dict[str, _Pending] = {}
         self._ids: set[str] = set()
         self._seen_at_start = self.audit.seen_calls()
+        # A database written by 0.1.0 can hold redacted call ids; the
+        # legacy duplicate check only runs when one is actually present,
+        # so a fresh or 0.2.0 database pays nothing for it.
+        self._seen_has_legacy = any(
+            "[REDACTED:" in seen for seen in self._seen_at_start
+        )
         self._taint = TaintStore(self.audit)
         self._allowed_reads: dict[str, _Read | None] = {}
         self._observed_reads: set[str] = set()
@@ -349,9 +466,9 @@ class Gate:
         """Report an allowed read result, fingerprinting at most its first 64 KiB."""
         if not isinstance(result, str):
             raise TypeError("result must be a string")
-        if type(call_id) is not str or len(call_id) > 256:
+        if not _valid_lookup_id(call_id):
             raise ValueError("call is not an allowed read in this session")
-        call_id = _safe_name(call_id, self.policy)
+        call_id = _identity_name(call_id, self.policy)
         observation = self._allowed_reads.get(call_id)
         if observation is None:
             raise ValueError("call is not an allowed read in this session")
@@ -364,9 +481,9 @@ class Gate:
         """Replace an observed read's taint with an auditable correction."""
         if not isinstance(corrected_text, str):
             raise TypeError("corrected_text must be a string")
-        if type(call_id) is not str or len(call_id) > 256:
+        if not _valid_lookup_id(call_id):
             raise ValueError("call is not an observed read in this session")
-        call_id = _safe_name(call_id, self.policy)
+        call_id = _identity_name(call_id, self.policy)
         observation = self._allowed_reads.get(call_id)
         if observation is None or call_id not in self._observed_reads:
             raise ValueError("call is not an observed read in this session")
@@ -461,9 +578,13 @@ class Gate:
             and _valid_timestamp(call.timestamp)
             and _valid_arguments(call.arguments)
         )
-        safe_id = _safe_name(call.call_id, self.policy)
+        safe_id = _raw_identity(call.call_id, self.policy)
         if valid and (call.call_id in self._ids or safe_id in self._seen_at_start):
             raise ValueError("duplicate call id")
+        if valid and self._seen_has_legacy:
+            legacy = _legacy_credential_name(call.call_id, self.policy)
+            if legacy is not None and legacy in self._seen_at_start:
+                raise ValueError("duplicate call id")
         safe_agent = _safe_name(call.agent_id, self.policy)
         safe_tool = _safe_name(call.tool, self.policy)
         snapshot = {"calls_used": self._calls_used, "cost_used": self._cost_used}
@@ -675,6 +796,11 @@ class Gate:
         if verdict == "allow":
             self._calls_used += 1
             self._cost_used += cost
+            if call.tool in {"write_file", "upload_file", "update_row", "send_email"}:
+                # Only an allowed call's payload ever leaves: feed the
+                # cross-chunk stream buffer (K7). Denied and asked
+                # calls never reach this branch.
+                self._taint.note_outbound(flow_agent, call.tool, checked)
             if call.tool in {"read_file", "query_db"}:
                 self._remember_read(
                     safe_id,
@@ -708,6 +834,16 @@ class Gate:
         return decision
 
     def resolve(self, call_id: str, approved: bool, approver: str) -> str:
+        # The pending map is keyed by the identity name, not the raw id:
+        # a credential-looking id is stored as its hash, so the lookup
+        # must apply the same mapping. Callers pass decision.call_id,
+        # which is already the identity name; mapping it again is a
+        # no-op for ordinary ids. The lookup id is validated first: an
+        # invalid id must raise here, not map to the "invalid" sentinel
+        # and resolve a pending call literally named "invalid".
+        if not _valid_lookup_id(call_id):
+            raise ValueError("call is not pending")
+        call_id = _identity_name(call_id, self.policy)
         if call_id not in self._pending:
             raise ValueError("call is not pending")
         if (

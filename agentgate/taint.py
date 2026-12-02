@@ -11,9 +11,13 @@ from typing import Any
 from .audit import AuditLog
 from .normalize import (
     _LINE_BOUNDARY,
+    DECODE_SEQUENCES,
     _despace,
     _looks_char_spaced,
     _strip_punct,
+    decode_readings,
+    decode_segment,
+    decode_span,
     fold_confusables,
     normalize_path,
     normalize_text,
@@ -23,6 +27,37 @@ from .normalize import (
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _MIN_FRAGMENT = 8
+# Per-observation storage: at most this many distinct fragment and
+# shingle hashes, from the first _OBSERVATION_BYTE_BOUND bytes.
+# Distinct-first (Phase 5 K4/K8): duplicates must not consume the cap.
+_OBSERVATION_HASH_CAP = 200
+_OBSERVATION_BYTE_BOUND = 262144
+# Cross-chunk (K7) joined-stream check: the recent outbound payload
+# buffer per agent, and the window of it joined to the current call.
+# A secret sentence is 45-70 chars and its chunks at most 40 chars, so
+# a 128-char buffer tail plus a 256-char leaf head covers a whole
+# reconstruction with slack, while the joined candidate stays short
+# enough not to starve the shared 500-hash matching budget.
+_RECENT_CAP = 512
+_JOIN_TAIL = 128
+_JOIN_HEAD = 256
+# The decode extension on the joined check (K1) is opportunistic: its
+# own hash budget, and the headroom it needs after the raw joined
+# check so it cannot starve a later key's raw check. A reversed split
+# (the measured shape) costs under 100 hashes; a benign 384-char
+# joined text costs about 65 per sequence that reaches hashing.
+_JOIN_DECODE_BUDGET = 100
+_JOIN_DECODE_HEADROOM = 200
+# Top-level argument keys whose values are outbound payload. The joined
+# (K7) check runs only on these: a destination leaf (path, table, to)
+# is not exfiltrated content, and its words must never complete a
+# shingle with the buffered tail. The leaf phase still checks every
+# key, including destinations, on its own.
+_JOINED_PAYLOAD_KEYS = frozenset({"content", "fields", "subject", "body"})
+# A 128-char tail of two-letter words holds up to 39 shingles, so the
+# tail shingle set is capped at 64, not 32: a smaller cap drops
+# tail-only shingles from the segment set and they then look like
+# junction-spanning evidence (a false positive on a benign write).
 _STOPWORDS = frozenset(
     [
         "a",
@@ -168,16 +203,46 @@ def shingles(value: str, limit: int) -> Iterator[str]:
                 return
 
 
+def _distinct_capped(hashes, cap: int) -> list[str]:
+    """First ``cap`` distinct hashes, in yield order, without
+    materialising the whole stream.
+
+    The old code collected every hash and sliced afterwards, so a
+    256 KiB diverse observation paid for about 28,000 shingle hashes
+    to keep 200. Stopping at the cap keeps the stored set identical
+    (distinct-first order is unchanged) while the common case, a
+    diverse observation that fills the cap early, hashes only a
+    prefix of the text. A repetitive observation that never reaches
+    the cap still scans fully, as before.
+    """
+    seen: dict[str, None] = {}
+    for value in hashes:
+        if value not in seen:
+            seen[value] = None
+            if len(seen) >= cap:
+                break
+    return list(seen)
+
+
 def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
-    # First 64 KiB of UTF-8 input, without splitting a character.
+    # First 256 KiB of UTF-8 input, without splitting a character.
+    # Distinct hashes first, capped at _OBSERVATION_HASH_CAP distinct
+    # per family: the old first-200-yielded rule let a repeated filler
+    # consume the whole budget (K8), so a secret past the filler was
+    # never stored, and a secret past 64 KiB was never hashed at all
+    # (K4). The cap count is unchanged, so the per-observation and
+    # per-agent cap tests still pin the same numbers; only which 200
+    # are stored changes.
     bounded = (
-        text[:65536]
-        .encode("utf-8", errors="replace")[:65536]
+        text[:_OBSERVATION_BYTE_BOUND]
+        .encode("utf-8", errors="replace")[:_OBSERVATION_BYTE_BOUND]
         .decode("utf-8", errors="ignore")
     )
     if not source:
         return [], []
-    return list(fingerprints(bounded, 200)), list(shingles(bounded, 200))
+    fragments = _distinct_capped(fingerprints(bounded, 10**9), _OBSERVATION_HASH_CAP)
+    shingle_hashes = _distinct_capped(shingles(bounded, 10**9), _OBSERVATION_HASH_CAP)
+    return fragments, shingle_hashes
 
 
 def _canonical(path: str) -> str:
@@ -211,6 +276,54 @@ def agent_key(agent_id: str, safe_agent: str) -> str:
     return "sha256:" + hashlib.sha256(agent_id.encode("utf-8")).hexdigest()
 
 
+def _value_leaves(value: Any) -> Iterator[str]:
+    """String values only, in order, skipping dictionary keys.
+
+    The per-leaf check yields keys as leaves too (a tainted key must
+    deny), but a joined candidate must not interleave labels between
+    content pieces: "part0" + chunk1 + "part1" + chunk2 never rejoins
+    the sentence. Values only.
+    """
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _value_leaves(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _value_leaves(child)
+
+
+def _add_compositions(base: str, add, add_despaced) -> None:
+    """Despaced, line-joined, and punctuation-stripped readings of one base.
+
+    The despace reading is emitted only when the base looks
+    char-spaced; the line-joins only when it has a line boundary; the
+    strip-punct reading only for a multi-word base. On a single token
+    strip-punct invents a match: "www.example.com" would read as the
+    observed "wwwexamplecom". Single-token punctuation evasion (a dot
+    inserted inside one token) is the documented residual: structural
+    dots in a bare token are not stripped."""
+    add_despaced(base)
+    if _LINE_BOUNDARY.search(base):
+        add(_LINE_BOUNDARY.sub("", base))
+        add(_LINE_BOUNDARY.sub(" ", base))
+        add_despaced(_LINE_BOUNDARY.sub("", base))
+        add_despaced(_LINE_BOUNDARY.sub(" ", base))
+        # Compose strip-punct with the line-joins: punctuation inside
+        # a word plus a line break defeats each reading on its own
+        # ("al,pha\nbravo ..." is neither "al,phabravo ..." nor
+        # "alpha\nbravo ..."), but stripping after joining recovers
+        # the observed text.
+        add(_strip_punct(_LINE_BOUNDARY.sub("", base)))
+        add(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
+        add_despaced(_strip_punct(_LINE_BOUNDARY.sub("", base)))
+        add_despaced(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
+    if any(char in base for char in ".,;") and any(char.isspace() for char in base):
+        add(_strip_punct(base))
+        add_despaced(_strip_punct(base))
+
+
 def _leaf_variants(leaf: str) -> list[str]:
     """Separator-tolerant readings of one candidate leaf.
 
@@ -241,29 +354,38 @@ def _leaf_variants(leaf: str) -> list[str]:
     decoded = percent_decode(cleaned)
     add(decoded)
     for base in (leaf, cleaned, decoded):
-        add_despaced(base)
-        if _LINE_BOUNDARY.search(base):
-            add(_LINE_BOUNDARY.sub("", base))
-            add(_LINE_BOUNDARY.sub(" ", base))
-            add_despaced(_LINE_BOUNDARY.sub("", base))
-            add_despaced(_LINE_BOUNDARY.sub(" ", base))
-            # Compose strip-punct with the line-joins: punctuation inside
-            # a word plus a line break defeats each reading on its own
-            # ("al,pha\\nbravo ..." is neither "al,phabravo ..." nor
-            # "alpha\\nbravo ..."), but stripping after joining recovers
-            # the observed text.
-            add(_strip_punct(_LINE_BOUNDARY.sub("", base)))
-            add(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
-            add_despaced(_strip_punct(_LINE_BOUNDARY.sub("", base)))
-            add_despaced(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
-        if any(char in base for char in ".,;") and any(char.isspace() for char in base):
-            # Strip-punct only for multi-word leaves. On a single token
-            # it invents a match: "www.example.com" would read as the
-            # observed "wwwexamplecom". Single-token punctuation evasion
-            # (a dot inserted inside one token) is the documented
-            # residual: structural dots in a bare token are not stripped.
-            add(_strip_punct(base))
-            add_despaced(_strip_punct(base))
+        _add_compositions(base, add, add_despaced)
+    return variants
+
+
+def _decoded_variants(leaf: str) -> list[str]:
+    """Decode readings of a leaf plus their separator-tolerant readings.
+
+    Deliberately separate from _leaf_variants: the leaf phase's exact
+    500-hash boundary (test_taint_check_hashes_at_most_500_fragments_
+    per_call) pins the per-leaf hash count, so decode readings are
+    checked in their own phase with the remaining budget, not as extra
+    leaf variants. Each reading also contributes its NFKC form: a
+    hex-encoded fullwidth sentence decodes to fullwidth characters,
+    which only NFKC turns back into the observed ASCII text.
+    """
+    variants: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        if value not in seen:
+            seen.add(value)
+            variants.append(value)
+
+    def add_despaced(value: str) -> None:
+        if _looks_char_spaced(value):
+            add(_despace(value))
+
+    for reading in decode_readings(leaf):
+        add(reading)
+        add(normalize_text(reading))
+        _add_compositions(reading, add, add_despaced)
+        _add_compositions(normalize_text(reading), add, add_despaced)
     return variants
 
 
@@ -320,7 +442,35 @@ def _round_robin(streams, budget: int):
 class TaintStore:
     def __init__(self, audit: AuditLog):
         self.audit = audit
+        # Recent outbound payload per agent (K7 cross-chunk buffer).
+        # In-memory only: it does not persist across reopening, by
+        # design. Only allowed outbound calls feed it; denied and
+        # asked calls never do, because their content never left.
+        self._recent: dict[str, str] = {}
         self._reload()
+
+    def note_outbound(self, agent_id: str, tool: str, arguments: dict) -> None:
+        """Append one allowed outbound call's payload to the buffer."""
+        if tool in {"write_file", "upload_file"}:
+            content = arguments.get("content", "")
+            payload = content if isinstance(content, str) else ""
+        elif tool == "update_row":
+            payload = "".join(_value_leaves(arguments.get("fields", {})))
+        elif tool == "send_email":
+            payload = "".join(
+                value
+                for value in (
+                    arguments.get("subject", ""),
+                    arguments.get("body", ""),
+                )
+                if isinstance(value, str)
+            )
+        else:
+            return
+        if payload:
+            self._recent[agent_id] = (
+                self._recent.get(agent_id, "") + payload
+            )[-_RECENT_CAP:]
 
     def _reload(self) -> None:
         self._hashes: dict[str, set[str]] = {}
@@ -402,4 +552,240 @@ class TaintStore:
                     matched.add(fingerprint)
                     if len(matched) >= 2:
                         found.add(key)
+
+        # Cross-chunk (K7) joined check, design Amendment A1: only
+        # evidence spanning a junction counts. The segments for a key
+        # are the buffer tail plus the key's value leaves in order
+        # (the leaves' concatenation capped at _JOIN_HEAD chars, the
+        # last leaf cut to fit). A shingle or fragment in the joined
+        # text but in NO segment's set must contain words from two
+        # adjacent segments, which is exactly the pieces rejoining.
+        # The buffer tail alone can never taint a call: its windows
+        # are in its own segment set and subtract out. The check runs
+        # only when the leaf check did not already exhaust, and it
+        # shares the remaining budget: running out marks the call
+        # exhausted (fail-closed), and the key whose check ran out is
+        # not trusted.
+        if not exhausted:
+            buffered = self._recent.get(agent_id, "")
+            tail = buffered[-_JOIN_TAIL:]
+            spent = 0
+
+            def collect(fn, text, limit):
+                nonlocal spent
+                values = list(fn(text, limit))
+                spent += len(values)
+                return set(values)
+
+            # Spanning evidence for one reading of a key: the shingles
+            # and fragments of the joined text that appear in NO
+            # segment (buffer tail or one head part). Such a hash must
+            # contain words from two adjacent segments, which is
+            # exactly the pieces rejoining. The buffer tail alone can
+            # never taint a call: its windows are in its own segment
+            # set and subtract out.
+            def joined_evidence(tail_fr, tail_sh, parts, joined_text):
+                joined_fr = collect(fingerprints, joined_text, 8)
+                joined_sh = collect(shingles, joined_text, 160)
+                seg_fr = set(tail_fr)
+                seg_sh = set(tail_sh)
+                for part in parts:
+                    seg_fr |= collect(fingerprints, part, 8)
+                    seg_sh |= collect(shingles, part, 128)
+                if (joined_fr - seg_fr) & known:
+                    return True
+                return len((joined_sh - seg_sh) & known_shingles) >= 2
+
+            # The raw tail sets are shared across keys; the decoded
+            # tail sets are shared across keys for each sequence.
+            tail_raw: tuple[set[str], set[str]] | None = None
+            tail_decoded: dict[tuple[str, ...], tuple[set[str], set[str]] | None] = {}
+
+            def raw_tail_sets():
+                nonlocal tail_raw
+                if tail_raw is None:
+                    tail_raw = (
+                        collect(fingerprints, tail, 8) if tail else set(),
+                        collect(shingles, tail, 64) if tail else set(),
+                    )
+                return tail_raw
+
+            def decoded_tail_sets(sequence):
+                # Returns (fragment set, shingle set, carries) or None
+                # when the tail cannot decode under the sequence. The
+                # tail decodes through its aligned prefix, carrying
+                # the leftover group chars to the head parts, so a
+                # base64/hex split at a non-aligned offset still
+                # decodes. A sequence the carry logic cannot handle
+                # (a reverse step before a base64/hex step) falls
+                # back to whole-tail decoding, as before.
+                if sequence not in tail_decoded:
+                    if not tail:
+                        tail_decoded[sequence] = (set(), set(), {})
+                    else:
+                        decoded, carries = decode_segment(tail, sequence, {})
+                        if decoded is None:
+                            decoded = decode_span(tail, sequence)
+                            carries = {}
+                        if decoded is None:
+                            tail_decoded[sequence] = None
+                        else:
+                            tail_decoded[sequence] = (
+                                collect(fingerprints, decoded, 8)
+                                if decoded
+                                else set(),
+                                collect(shingles, decoded, 64)
+                                if decoded
+                                else set(),
+                                carries,
+                            )
+                return tail_decoded[sequence]
+
+            # The decode extension is opportunistic detection on top of
+            # the complete raw check: it has its own small hash budget
+            # (_JOIN_DECODE_BUDGET), and when that runs out the
+            # extension stops without marking the call exhausted (the
+            # call is still as safe as the baseline raw check). It also
+            # runs only when at least _JOIN_DECODE_HEADROOM hashes of
+            # the shared budget remain after the raw joined check, so
+            # it cannot starve a later key's raw check.
+            decode_spent = 0
+
+            for key, value in arguments.items():
+                if key not in _JOINED_PAYLOAD_KEYS:
+                    # Destination leaves (path, table, to, id) are not
+                    # outbound payload: their words never complete a
+                    # shingle with the buffered tail. They are still
+                    # checked on their own by the leaf phase above.
+                    continue
+                raw = list(_value_leaves(value))
+                joined_leaves = "".join(raw)
+                if not joined_leaves:
+                    continue
+                if not buffered and len(raw) <= 1:
+                    continue
+                head_parts: list[str] = []
+                room = _JOIN_HEAD
+                for leaf in raw:
+                    if room <= 0:
+                        break
+                    head_parts.append(leaf[:room])
+                    room -= len(head_parts[-1])
+                joined = tail + "".join(head_parts)
+                tail_fr, tail_sh = raw_tail_sets()
+                if spent > remaining:
+                    exhausted = True
+                    break
+                if joined_evidence(tail_fr, tail_sh, head_parts, joined):
+                    found.add(key)
+                    continue
+                if spent > remaining:
+                    exhausted = True
+                    break
+                # Decode readings (K1): the same spanning check on the
+                # joined text decoded under each decode sequence. A
+                # sequence is tried only when each of its steps
+                # succeeds; the hex/base64 steps reject ordinary text
+                # before any hash is computed, so in the common case
+                # only the rot13/reverse sequences reach the hashing
+                # stage. The tail decodes through its aligned prefix,
+                # carrying leftover group chars to the head parts, so
+                # a split at a non-aligned offset still decodes; a
+                # tail that cannot decode at all cannot prove a
+                # junction, so that sequence is skipped for the key.
+                # A head part that fails to decode contributes no
+                # segment set for that sequence. The joined sets are
+                # checked first as a pre-filter, and the segment sets
+                # are computed only when the joined text actually
+                # shares evidence with the observation.
+                if remaining - spent > _JOIN_DECODE_HEADROOM:
+                    for sequence in DECODE_SEQUENCES:
+                        if decode_spent >= _JOIN_DECODE_BUDGET or spent > remaining:
+                            break
+                        before = spent
+                        sets = decoded_tail_sets(sequence)
+                        decode_spent += spent - before
+                        if sets is None:
+                            continue
+                        d_tail_fr, d_tail_sh, d_carries = sets
+                        joined_d = decode_span(joined, sequence)
+                        if joined_d is None:
+                            continue
+                        before = spent
+                        joined_fr = collect(fingerprints, joined_d, 8)
+                        joined_sh = collect(shingles, joined_d, 160)
+                        decode_spent += spent - before
+                        if not (joined_fr & known) and len(
+                            joined_sh & known_shingles
+                        ) < 2:
+                            continue
+                        parts_d = []
+                        part_carries = d_carries
+                        for part in head_parts:
+                            decoded_part, next_carries = decode_segment(
+                                part, sequence, part_carries
+                            )
+                            if decoded_part is None:
+                                decoded_part = decode_span(part, sequence) or ""
+                            else:
+                                part_carries = next_carries
+                            parts_d.append(decoded_part)
+                        before = spent
+                        seg_fr = set(d_tail_fr)
+                        seg_sh = set(d_tail_sh)
+                        for part in parts_d:
+                            seg_fr |= collect(fingerprints, part, 8)
+                            seg_sh |= collect(shingles, part, 128)
+                        decode_spent += spent - before
+                        if (joined_fr - seg_fr) & known:
+                            found.add(key)
+                            break
+                        if len((joined_sh - seg_sh) & known_shingles) >= 2:
+                            found.add(key)
+                            break
+            # The joined check shares the call-wide 500-hash budget with
+            # the leaf and decode phases: subtract what it spent before
+            # the decode phase runs, or one call can compute more than
+            # 500 hashes in total. Clamped at zero; the per-key check
+            # above already marks exhaustion when the joined check
+            # itself runs past the budget.
+            remaining = max(0, remaining - spent)
+        # Decode readings (K1) phase: the same fragment/shingle check
+        # on each leaf's decoded readings. Separate from the leaf
+        # phase because the leaf phase's exact 500-hash boundary pins
+        # the per-leaf hash count. Opportunistic: it spends only the
+        # remaining budget, and running out does NOT mark the call
+        # exhausted (the call is still as safe as the baseline leaf
+        # and joined checks). A match here taints the key exactly
+        # like a leaf-phase match.
+        if not exhausted and remaining > 0:
+            decoded_triples = []
+            for key, value in arguments.items():
+                for leaf in leaves(value):
+                    for variant in _decoded_variants(leaf):
+                        decoded_triples.append((key, variant))
+            if decoded_triples and known:
+                streams = [
+                    (key, fingerprints(variant, 10**9))
+                    for key, variant in decoded_triples
+                ]
+                items, _, spent = _round_robin(streams, remaining)
+                remaining -= spent
+                for key, fingerprint in items:
+                    if fingerprint in known:
+                        found.add(key)
+            if decoded_triples and known_shingles and remaining > 0:
+                hits: dict[str, set[str]] = {}
+                streams = [
+                    (key, shingles(variant, 10**9))
+                    for key, variant in decoded_triples
+                ]
+                items, _, spent = _round_robin(streams, remaining)
+                remaining -= spent
+                for key, fingerprint in items:
+                    if fingerprint in known_shingles and key not in found:
+                        matched = hits.setdefault(key, set())
+                        matched.add(fingerprint)
+                        if len(matched) >= 2:
+                            found.add(key)
         return [key for key in arguments if key in found], exhausted

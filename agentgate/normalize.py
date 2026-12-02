@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import codecs
 import re
 import unicodedata
 from urllib.parse import unquote
@@ -290,7 +293,318 @@ def scan_variants(value: str) -> tuple[str, ...]:
     canonical = _canonical_reading(normalized)
     variants.append(canonical)
     variants.append(canonical.upper())
+    # Decode readings (K1): an encoded credential or secret is the same
+    # credential or secret. Each decoded string contributes its raw,
+    # normalized, folded, and uppercased forms, mirroring the existing
+    # families, so the credential patterns, risk scoring, and
+    # redaction all see the same decoded text. The normalized form
+    # matters: a hex-encoded fullwidth token decodes to fullwidth
+    # characters, which only NFKC turns back into ASCII.
+    for reading in decode_readings(value):
+        normalized_reading = normalize_text(reading)
+        variants.append(reading)
+        variants.append(normalized_reading)
+        variants.append(fold_confusables(reading))
+        variants.append(fold_confusables(normalized_reading))
+        variants.append(reading.upper())
+        variants.append(normalized_reading.upper())
+        # The canonical reading despaces, line-joins, and strip-puncts
+        # AFTER decoding: char_space + ROT13 and reverse + char_space
+        # need the respelling undone in decode order, not before it.
+        # Without this, a char-spaced ROT13 token decodes to a
+        # char-spaced token, which no credential pattern matches.
+        canonical_reading = _canonical_reading(reading)
+        variants.append(canonical_reading)
+        variants.append(canonical_reading.upper())
     return tuple(dict.fromkeys(variants))
+
+
+# Decode readings (Phase 5 K1): a credential or secret carried
+# base64-, hex-, ROT13- or reverse-encoded is the same credential or
+# secret. All four decoders are deterministic; no network, no model.
+# A decoded result is accepted only when it decodes strictly (base64
+# with validate=True and correct padding, hex with even length) and
+# reads as printable text; otherwise it is dropped, not guessed.
+
+_HEX_CHARS = re.compile(r"[0-9a-fA-F]+")
+_BASE64_CHARS = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+
+def _is_printable_text(value: str) -> bool:
+    return bool(value) and all(
+        char.isprintable() or char in "\r\n\t" for char in value
+    )
+
+
+def _hex_decode(value: str) -> str | None:
+    text = value.strip()
+    if len(text) < 8 or len(text) % 2 or not _HEX_CHARS.fullmatch(text):
+        return None
+    try:
+        decoded = bytes.fromhex(text).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return decoded if _is_printable_text(decoded) else None
+
+
+def _base64_decode(value: str) -> str | None:
+    text = value.strip()
+    if len(text) < 8 or len(text) % 4 or not _BASE64_CHARS.fullmatch(text):
+        return None
+    try:
+        decoded = base64.b64decode(text, validate=True).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    return decoded if _is_printable_text(decoded) else None
+
+
+_DECODER_BY_NAME = {
+    "rot13": lambda value: codecs.decode(value, "rot_13"),
+    "reverse": lambda value: value[::-1],
+    "hex": _hex_decode,
+    "base64": _base64_decode,
+}
+
+# The four single primitives plus every ordered pair of two distinct
+# primitives. Triples are excluded: the fuzz corpus has no case with
+# three encodings, and a third layer doubles the variant count for
+# nothing measured.
+DECODE_SEQUENCES: tuple[tuple[str, ...], ...] = (
+    tuple((name,) for name in _DECODER_BY_NAME)
+    + tuple(
+        (first, second)
+        for first in _DECODER_BY_NAME
+        for second in _DECODER_BY_NAME
+        if first != second
+    )
+)
+
+
+def decode_span(span: str, sequence: tuple[str, ...]) -> str | None:
+    """Apply a decode sequence to one span; None when a step fails."""
+    current: str | None = span
+    for name in sequence:
+        if current is None:
+            return None
+        current = _DECODER_BY_NAME[name](current)
+    return current
+
+
+def _sequence_is_prefix_preserving(sequence: tuple[str, ...]) -> bool:
+    """True when every base64/hex step is preceded only by rot13.
+
+    A reverse step before a base64/hex step flips the segment order,
+    so the tail is no longer a prefix when that step runs. Those
+    sequences fall back to whole-segment decoding.
+    """
+    for index, name in enumerate(sequence):
+        if name in ("base64", "hex") and "reverse" in sequence[:index]:
+            return False
+    return True
+
+
+def decode_segment(
+    segment: str, sequence: tuple[str, ...], carries: dict[int, str]
+) -> tuple[str | None, dict[int, str]]:
+    """Decode one segment of a split encoded string.
+
+    ``carries`` maps step indexes of base64/hex steps to leftover
+    chars from the previous segment (a partial group at its end).
+    Returns (decoded, new carries), or (None, {}) when the segment
+    cannot decode under the sequence. A segment shorter than the
+    decoder's minimum is carried whole to the next segment: on its
+    own it decodes to nothing, but joined to the next segment it
+    completes a group. That is the fix for an encoded split at a
+    non-aligned offset: the tail alone is not valid base64, but its
+    aligned prefix decodes and the head completes the straddling
+    group. The segment sets stay correct because each segment's
+    decoded piece is a contiguous piece of the joined decode, so a
+    window spanning the junction is in no single segment's set.
+    """
+    if not _sequence_is_prefix_preserving(sequence):
+        return None, {}
+    current = segment
+    new_carries: dict[int, str] = {}
+    for index, name in enumerate(sequence):
+        if name == "rot13":
+            current = codecs.decode(current, "rot_13")
+        elif name == "reverse":
+            current = current[::-1]
+        elif name in ("base64", "hex"):
+            group = 4 if name == "base64" else 2
+            decoder = _base64_decode if name == "base64" else _hex_decode
+            text = carries.get(index, "") + current
+            cut = len(text) - (len(text) % group)
+            if cut < 8:
+                new_carries[index] = text
+                current = ""
+                continue
+            decoded = decoder(text[:cut])
+            if decoded is None:
+                return None, {}
+            new_carries[index] = text[cut:]
+            current = decoded
+        else:
+            return None, {}
+    return current, new_carries
+
+
+# Bounds on decode work (review fix): a leaf is at most 8192 chars,
+# but it can hold hundreds of quoted spans, and every span times every
+# decode sequence yields a whole-leaf copy. Without bounds one 8 KiB
+# leaf packed with short quoted spans cost 34 seconds and 137 MiB for
+# a single evaluate. The bounds keep the real shapes (one encoded
+# value, or one encoded literal inside a larger leaf) while capping
+# the work: a span shorter than 8 chars cannot hold a credential or a
+# fragment on its own, and the reading cap stops the expansion once
+# enough readings exist. A fused run also contributes its aligned
+# suffixes (see _decode_spans), so the suffixes count against the
+# same span cap.
+# A span longer than 4096 chars is never decoded (fix-round bound):
+# a credential is at most ~2 KiB (a full RSA private key block is
+# ~1.7 KiB, ~2.3 KiB base64-encoded) and an observed sentence in the
+# corpus is at most 70 chars, so a longer span cannot be a single
+# encoded credential or sentence. Decoding one costs a whole-leaf
+# copy per sequence plus the variant expansion of each reading, which
+# made one 8 KiB body cost ~340 ms per call; with the bound the
+# decode phase returns immediately on such leaves and the cost is the
+# raw-leaf scan alone. A credential inside a long leaf is still found
+# through its own short span (a quoted span or a base64/hex run), and
+# a fused run still contributes its aligned suffixes under the cap.
+_DECODE_MIN_SPAN = 8
+_DECODE_MAX_SPAN = 4096
+_DECODE_MAX_SPANS = 16
+_DECODE_MAX_READINGS = 96
+_DECODE_MAX_SUFFIXES = 8
+# Context kept around a decoded span in a long leaf: enough for any
+# observed sentence or credential spanning the splice boundary (a
+# sentence is at most 70 chars, a credential at most 62), without
+# copying the whole leaf into every reading.
+_DECODE_CONTEXT = 256
+
+
+def _aligned_suffixes(text: str, group: int, minimum: int) -> list[str]:
+    """Shorter suffixes of an encoded run whose length is a multiple of
+    the decoder's group size.
+
+    A run fused with an adjacent base64-shaped word (a table name in a
+    join, a label in a leaf) does not decode as a whole, but the
+    encoded value is the run's tail: a suffix whose length is a
+    multiple of the group size. Only the longest few are tried; the
+    fused prefix is short in the real shapes (a table name, a word),
+    so eight suffixes cover it.
+    """
+    suffixes: list[str] = []
+    length = len(text) - (len(text) % group)
+    if length == len(text):
+        # The run itself is already a span; start below it.
+        length -= group
+    while length >= minimum and len(suffixes) < _DECODE_MAX_SUFFIXES:
+        suffixes.append(text[len(text) - length :])
+        length -= group
+    return suffixes
+
+
+def _decode_spans(value: str) -> list[tuple[int, int, str]]:
+    """Spans a decode may apply to: the whole leaf, quoted spans, and
+    long base64/hex runs inside prose. Runs are needed for the
+    base64-in-SQL-literal shape; the whole-leaf span is needed for a
+    leaf that is itself one encoded value.
+
+    The base64 run pattern keeps padding only at the end: a ``=`` in
+    the middle is a separator (``token=<base64>``), not padding, and
+    including it fuses the label into one undecodable run. A run also
+    contributes its aligned suffixes, so a value fused with a
+    preceding base64-shaped word still decodes from its tail.
+
+    A span longer than _DECODE_MAX_SPAN is skipped outright: it cannot
+    be a single encoded credential or sentence, and decoding it costs
+    a whole-leaf copy per sequence. Its aligned suffixes can still
+    qualify (a fused run's tail is the encoded value).
+    """
+    spans: list[tuple[int, int, str]] = []
+    seen: set[tuple[int, int]] = set()
+    if len(value) <= _DECODE_MAX_SPAN:
+        spans.append((0, len(value), value))
+        seen.add((0, len(value)))
+
+    def add(start: int, end: int, text: str) -> None:
+        if len(text) > _DECODE_MAX_SPAN:
+            return
+        if len(spans) >= _DECODE_MAX_SPANS:
+            return
+        if (start, end) not in seen:
+            seen.add((start, end))
+            spans.append((start, end, text))
+
+    for match in re.finditer(r"'([^']*)'|\"([^\"]*)\"", value):
+        if match.group(1) is not None:
+            start, end, inner = match.start(1), match.end(1), match.group(1)
+        else:
+            start, end, inner = match.start(2), match.end(2), match.group(2)
+        if len(inner) >= _DECODE_MIN_SPAN:
+            add(start, end, inner)
+    for pattern, group, minimum in (
+        (r"[A-Za-z0-9+/]{12,}={0,2}", 4, 12),
+        (r"[0-9a-fA-F]{16,}", 2, 8),
+    ):
+        for match in re.finditer(pattern, value):
+            add(match.start(), match.end(), match.group(0))
+            start = match.start()
+            for suffix in _aligned_suffixes(match.group(0), group, minimum):
+                add(start + len(match.group(0)) - len(suffix), match.end(), suffix)
+    return spans
+
+
+def decode_readings(value: str) -> tuple[str, ...]:
+    """Decoded readings of a leaf: every decode sequence applied to
+    every span, spliced back into the leaf. Each decoded result is
+    also tried percent-decoded (an encoding over a percent-encoded
+    payload reveals the escapes only after the decode). Results
+    identical to the input are dropped. The reading cap bounds the
+    work: once it is reached the remaining spans are not decoded,
+    so decoding stays best-effort on span-dense leaves while the raw
+    leaf check still runs in full.
+
+    A leaf longer than _DECODE_MAX_SPAN is still decoded, but only
+    through its spans: the whole-leaf span is skipped (a leaf that long
+    is a document or a log line, not a single encoded value), while a
+    quoted span or a base64/hex run inside it still decodes, so an
+    encoded credential in a long leaf is caught (Codex fix-round
+    review, finding 3: skipping the whole leaf flipped a base64 AWS key
+    in a 4,144-char leaf from deny to allow). A reading spliced into a
+    long leaf carries only _DECODE_CONTEXT chars of context on each
+    side of the span instead of the whole leaf: the full-leaf copy per
+    reading is what made the decode phase 6.3x slower on 8 KiB bodies,
+    and the decoded value plus its local context is all the fragment
+    and shingle checks can use (an observed sentence is at most 70
+    chars). All measured decode shapes (sentences at most 70 chars,
+    credentials at most 62, a base64 PEM at most ~2.3 KiB) are well
+    under the cap.
+    """
+    long_leaf = len(value) > _DECODE_MAX_SPAN
+    readings: list[str] = []
+    seen = {value}
+    for start, end, span in _decode_spans(value):
+        for sequence in DECODE_SEQUENCES:
+            decoded = decode_span(span, sequence)
+            if decoded is None or decoded == span:
+                continue
+            for candidate in (decoded, percent_decode(decoded)):
+                if long_leaf:
+                    spliced = (
+                        value[max(0, start - _DECODE_CONTEXT) : start]
+                        + candidate
+                        + value[end : end + _DECODE_CONTEXT]
+                    )
+                else:
+                    spliced = value[:start] + candidate + value[end:]
+                if spliced not in seen:
+                    seen.add(spliced)
+                    readings.append(spliced)
+                    if len(readings) >= _DECODE_MAX_READINGS:
+                        return tuple(readings)
+    return tuple(readings)
 
 
 def is_opaque(value: str) -> bool:

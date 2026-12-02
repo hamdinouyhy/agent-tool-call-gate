@@ -23,19 +23,22 @@ SQLite audit log.
 
 **𝐌𝐞𝐚𝐬𝐮𝐫𝐞𝐝, 𝐧𝐨𝐭 𝐜𝐥𝐚𝐢𝐦𝐞𝐝**
 
-- 520 tests passing
-- Multi-turn benchmark: 0 of 52 attack goal calls permitted, 0 of 34
+- 600 tests, 596 passing on the dev VM (4 load-sensitive timing tests
+  also fail on pristine main under load; they pass on GitHub CI)
+- Multi-turn benchmark: 0 of 58 attack goal calls permitted, 0 of 34
   benign tasks denied, 11 of 34 benign tasks asked for approval
-- Seeded fuzzer (2,000 attacks, 500 benign): 373 leaked, of which 372
-  are documented known limits and 1 is a known residual. False
-  positives 0 of 500
+- Seeded fuzzer (2,000 attacks, 500 benign): 86 leaked (4.30%), 0 new
+  bypasses, false positives 0 of 500. 65 of the 86 are same-trust
+  allow-by-design; the default policy leaks only 3 of 1,850
 - Recorded Phase 4 runs: read overhead median about 0.53 ms,
   tainted-write median about 0.56 to 0.72 ms. Cost $0
 
 **𝐖𝐡𝐚𝐭 𝐢𝐭 𝐝𝐨𝐞𝐬 𝐧𝐨𝐭 𝐝𝐨**
 
-- It does not catch fully reworded copies, base64, or fragments under
-  8 characters. Those limits are documented in the repo as K1 to K8
+- It does not catch fully reworded copies or fragments under
+  8 characters, and the decode phase is opportunistic (a decode-budget
+  exhaustion can let an encoded copy through). Those limits are
+  documented in the repo as K1 to K8
 - It is bounded exact-fragment tracking, not semantic understanding
 - It is a well-tested, honestly measured security core, not a
   production-ready guarantee

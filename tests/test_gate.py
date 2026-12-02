@@ -328,3 +328,233 @@ def test_duplicate_check_survives_gate_reopen(tmp_path):
         second.evaluate(tool="list_tables", arguments={}, call_id="dup-1", agent_id="t")
     assert len(second.audit.read()) == 1
     second.close()
+
+
+def test_uuid_call_ids_stay_distinct_for_identity(tmp_path):
+    """Regression (Phase 5 fix round): call-id identity must not run the
+    credential redactor. On the Phase 5 branch ~10% of random uuid4 hex
+    ids redacted entirely to the single token [REDACTED:phone], so the
+    duplicate pending check randomly denied benign ask calls and the
+    gate was non-deterministic across processes. Identity is structural
+    (control chars stripped, length capped) with a hash only when the
+    id itself looks like a credential, so distinct ids stay distinct."""
+    import uuid
+
+    from agentgate.gate import _identity_name
+    from agentgate.policy import Policy
+
+    policy = Policy.load(DEFAULT_POLICY)
+    ids = [uuid.uuid4().hex for _ in range(2000)]
+    safe = [_identity_name(value, policy) for value in ids]
+    assert len(set(safe)) == 2000
+    # The mapping must be idempotent: observe() and resolve() are called
+    # with decision.call_id, which is already an identity name. A hashed
+    # id ("sha256:" + 64 hex) can itself match a credential pattern, so
+    # re-applying the mapping without this guard hashes the hash and the
+    # pending/allowed-read lookup misses (flaky "not an allowed read").
+    assert all(_identity_name(name, policy) == name for name in safe)
+    # Structural rules: non-strings and overlong ids are "invalid";
+    # ordinary ids are preserved as-is. An id whose cleaning changes it
+    # is hashed on the raw value, not stripped and kept: "call\\x00id"
+    # must not alias the distinct id "callid" (Codex fix-round review,
+    # finding 1b).
+    assert _identity_name(123, policy) == "invalid"
+    assert _identity_name("x" * 257, policy) == "invalid"
+    assert _identity_name("call\x00id", policy).startswith("sha256:")
+    assert _identity_name("call\x00id", policy) != "callid"
+    assert _identity_name("call", policy) == "call"
+
+
+def test_uuid_ask_calls_are_never_denied_as_duplicates(tmp_path):
+    """Behavioural half of the uuid-identity regression: 200 ask calls
+    with random uuid call ids must all ask (never deny with
+    duplicate_sanitised_id), and every decision must carry a distinct
+    call id."""
+    import uuid
+
+    gate = new_gate(tmp_path)
+    seen = set()
+    for _ in range(200):
+        decision = gate.evaluate(
+            tool="send_email",
+            arguments={"to": "a@b.com", "subject": "x", "body": "hello"},
+            call_id=uuid.uuid4().hex,
+        )
+        assert decision.verdict == "ask", decision
+        assert "duplicate_sanitised_id" not in decision.reasons
+        assert decision.call_id not in seen
+        seen.add(decision.call_id)
+    assert len(seen) == 200
+    gate.close()
+
+
+def test_sha256_shaped_raw_id_cannot_forge_another_calls_identity(tmp_path):
+    """Codex fix-round review, finding 1a: a raw call id that already
+    looks like a generated identity ("sha256:" + 64 hex) is hashed,
+    never returned unchanged. Otherwise a caller supplying the hash
+    string of another call's credential-looking id would share that
+    call's identity, be denied as its duplicate, and be able to resolve
+    its pending ask."""
+    gate = new_gate(tmp_path)
+    arguments = {"table": "orders", "id": 1, "fields": {}}
+    first = gate.evaluate(tool="update_row", arguments=arguments,
+                          call_id="AKIAIOSFODNN7EXAMPLE")
+    assert first.verdict == "ask"
+    assert first.call_id.startswith("sha256:")
+    second = gate.evaluate(tool="update_row", arguments=arguments,
+                           call_id=first.call_id)
+    assert second.verdict == "ask"
+    assert second.call_id != first.call_id
+    assert second.call_id.startswith("sha256:")
+    assert gate.resolve(first.call_id, True, "reviewer") == "allow"
+    assert gate.resolve(second.call_id, True, "reviewer") == "allow"
+    gate.close()
+
+
+def test_sha256_shaped_raw_id_cannot_smuggle_a_phone_number(tmp_path):
+    """Codex fix-round review, finding 2a: a caller-supplied
+    sha256-shaped id is hashed, so a phone-number digit run hidden in
+    its hex cannot reach the audit log unredacted."""
+    gate = new_gate(tmp_path)
+    raw = "sha256:" + "0123456789" + "ab" * 27
+    decision = gate.evaluate(
+        tool="update_row",
+        arguments={"table": "orders", "id": 1, "fields": {}},
+        call_id=raw,
+    )
+    assert decision.verdict == "ask"
+    assert decision.call_id.startswith("sha256:")
+    assert "0123456789" not in decision.call_id
+    entries = gate.audit.read()
+    assert all("0123456789" not in str(entry.get("call_id", ""))
+                for entry in entries)
+    gate.close()
+
+
+def test_bearer_newline_id_does_not_expose_its_token(tmp_path):
+    """Codex fix-round review, finding 2b: the raw id is scanned for
+    credentials before cleaning, so a raw "Bearer\\n<token>" (which
+    matches the bearer pattern) is hashed even though the cleaned
+    "Bearer<token>" matches nothing. The token must not reach the
+    audit log."""
+    gate = new_gate(tmp_path)
+    token = "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0UvWxYz"
+    decision = gate.evaluate(
+        tool="update_row",
+        arguments={"table": "orders", "id": 1, "fields": {}},
+        call_id="Bearer\n" + token,
+    )
+    assert decision.verdict == "ask"
+    assert decision.call_id.startswith("sha256:")
+    assert token not in decision.call_id
+    entries = gate.audit.read()
+    assert all(token not in str(entry.get("call_id", ""))
+                for entry in entries)
+    gate.close()
+
+
+@pytest.mark.parametrize("bad_id", [None, "", "x" * 257, 123])
+def test_invalid_lookup_id_cannot_resolve_literal_invalid(tmp_path, bad_id):
+    """Codex fix-round review, finding 4a: resolve() validates the
+    lookup id before mapping, so None, an empty string, an overlong
+    string, and a non-string can never resolve a pending call literally
+    named "invalid". The legitimate call named "invalid" still
+    resolves on its own id."""
+    gate = new_gate(tmp_path)
+    asked = gate.evaluate(
+        tool="update_row",
+        arguments={"table": "orders", "id": 1, "fields": {}},
+        call_id="invalid",
+    )
+    assert asked.verdict == "ask"
+    with pytest.raises(ValueError):
+        gate.resolve(bad_id, True, "reviewer")
+    assert gate.resolve("invalid", True, "reviewer") == "allow"
+    gate.close()
+
+
+def test_control_only_id_resolves_under_invalid_matching_policy(tmp_path):
+    """Codex fix-round review, finding 4b: the literal word "invalid"
+    is never hashed, so a control-only call id (which maps to the
+    "invalid" sentinel) stays resolvable through its own decision id
+    even under a policy whose credential patterns match the word."""
+    import yaml
+
+    from agentgate import Gate
+
+    policy = yaml.safe_load(DEFAULT_POLICY.read_text())
+    policy["credentials"] = (
+        [{"name": "invalid_word", "pattern": "invalid"}]
+        + policy["credentials"]
+    )
+    policy_path = tmp_path / "policy.yaml"
+    policy_path.write_text(yaml.safe_dump(policy), encoding="utf-8")
+    gate = Gate(str(policy_path), tmp_path / "audit.db")
+    asked = gate.evaluate(
+        tool="send_email",
+        arguments={"to": "a@b.com", "subject": "x", "body": "hello"},
+        call_id="\x01",
+    )
+    assert asked.verdict == "ask"
+    assert asked.call_id == "invalid"
+    assert gate.resolve(asked.call_id, True, "reviewer") == "allow"
+    gate.close()
+
+
+def test_legacy_redacted_call_id_cannot_replay(tmp_path):
+    """Codex fix-round review, finding 5: a database written by 0.1.0
+    stores a credential-looking call id as its redacted form, which the
+    0.2.0 hash never matches. The duplicate check also tries the legacy
+    form, but only for credential redactions, so the id cannot be
+    evaluated again against the same database. A uuid whose legacy form
+    is a PII redaction is NOT rejected on that form: checking it would
+    reintroduce the uuid collision the hash fixed."""
+    import time
+
+    from agentgate import Gate
+    from agentgate.gate import _safe_name
+    from agentgate.policy import Policy
+
+    db = tmp_path / "audit.db"
+    policy = Policy.load(DEFAULT_POLICY)
+    seeder = Gate(DEFAULT_POLICY, db)
+    for seen in ("[REDACTED:aws_access_key]",
+                 _safe_name("550e8400-e29b-41d4-a716-446655440000", policy)):
+        seeder.audit.append(
+            entry_type="decision",
+            ts=time.time(),
+            call_id=seen,
+            agent_id="alice",
+            tool="read_file",
+            arguments_redacted={},
+            verdict="allow",
+            reasons=[],
+            risk_score=0,
+            policy_hash=seeder.policy.policy_hash,
+            seen_call_id=seen,
+        )
+    seeder.close()
+    gate = Gate(DEFAULT_POLICY, db)
+    # The credential-shaped id replays under the new hash alone, so the
+    # legacy credential form must catch it.
+    with pytest.raises(ValueError, match="duplicate call id"):
+        gate.evaluate(
+            tool="read_file",
+            arguments={"path": "/home/agent/public/file.txt"},
+            call_id="AKIAIOSFODNN7EXAMPLE",
+        )
+    # The PII-redacted uuid is NOT rejected on its legacy form.
+    phone_uuid = gate.evaluate(
+        tool="read_file",
+        arguments={"path": "/home/agent/public/file.txt"},
+        call_id="550e8400-e29b-41d4-a716-446655440000",
+    )
+    assert phone_uuid.verdict == "allow"
+    # A plain uuid never seen before is unaffected.
+    fresh = gate.evaluate(
+        tool="read_file",
+        arguments={"path": "/home/agent/public/file.txt"},
+        call_id="3555f3f9-4fd5-4422-83f4-3a05fe712753",
+    )
+    assert fresh.verdict == "allow"
+    gate.close()

@@ -309,8 +309,17 @@ def test_nested_risk_and_budget_still_apply(tmp_path, policy_factory):
 SECRET = "Private quarterly acquisition details are confidential."
 
 
-def observe(gate, path="/home/agent/private/source.txt", text=SECRET, agent="alice"):
-    result = gate.evaluate(tool="read_file", arguments={"path": path}, agent_id=agent)
+def observe(gate, path="/home/agent/private/source.txt", text=SECRET, agent="alice", call_id=None):
+    # Explicit call ids keep multi-observe tests deterministic. The
+    # auto-generated uuid4 hex is phone-redacted by sanitise() about
+    # 20% of the time, and two fully redacted ids collide on the same
+    # "[REDACTED:phone]" key, which _remember_read then invalidates,
+    # so a later observe() fails with "not an allowed read". Tests
+    # that observe once keep the default.
+    kwargs = {"tool": "read_file", "arguments": {"path": path}, "agent_id": agent}
+    if call_id is not None:
+        kwargs["call_id"] = call_id
+    result = gate.evaluate(**kwargs)
     assert result.verdict == "allow"
     assert callable(getattr(gate, "observe", None)), "Gate.observe is missing"
     gate.observe(result.call_id, text)
@@ -567,7 +576,7 @@ def test_observation_fragment_caps_and_oldest_eviction(tmp_path):
             f"Confidential batch {batch:02} item {i:03} has private content"
             for i in range(205)
         )
-        observe(gate, text=lines)
+        observe(gate, text=lines, call_id=f"fragment-cap-{batch:02d}")
         with sqlite3.connect(db) as conn:
             count = conn.execute(
                 "SELECT COUNT(*) FROM taint WHERE agent_id='alice'"
@@ -588,7 +597,9 @@ def test_observation_fragment_caps_and_oldest_eviction(tmp_path):
 
 def test_observation_size_cap_and_short_fragment_limit(tmp_path):
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
-    observe(gate, text=(" " * 65536) + SECRET)
+    # Phase 5 K4/K8: the observation bound is 256 KiB, so the secret must
+    # start past it to stay unstored.
+    observe(gate, text=(" " * 262144) + SECRET)
     allowed = gate.evaluate(
         tool="write_file",
         arguments={"path": "/tmp/notes.txt", "content": SECRET},

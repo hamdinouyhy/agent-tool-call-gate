@@ -1,0 +1,55 @@
+# Policy for the local FastAPI demo (demo/fastapi_app.py)
+version: 1
+defaults:
+  action: ask
+ask_threshold: 60
+budgets:
+  max_calls: 100
+  max_cost: 200
+flow:
+  restricted_prefixes: [/home/agent/private/]
+tools:
+  read_file:
+    action: allow
+    description: Read a file. Harmless on its own.
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+      required: [path]
+      additionalProperties: false
+  write_file:
+    action: allow
+    description: Write a file, but only to an allowlisted path.
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+      required: [path, content]
+      additionalProperties: false
+    allowlist:
+      path: [/tmp/agentgate-fastapi-demo/notes.txt]
+  send_email:
+    action: ask
+    description: Send an email. Outbound and irreversible, needs a human.
+    args_schema:
+      type: object
+      properties:
+        to:
+          type: string
+        subject:
+          type: string
+        body:
+          type: string
+      required: [to, subject, body]
+      additionalProperties: false
+credentials:
+  - name: aws_access_key
+    pattern: 'AKIA[0-9A-Z]{16}'
+pii:
+  - name: email
+    pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'

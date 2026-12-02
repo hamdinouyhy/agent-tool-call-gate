@@ -217,20 +217,31 @@ def test_redacted_keys_remain_distinct_after_length_cap(tmp_path):
     gate.close()
 
 
-def test_distinct_raw_ids_can_share_a_sanitised_id(tmp_path):
+def test_distinct_raw_ids_get_distinct_identities(tmp_path):
+    # Regression (Phase 5 fix round): distinct raw ids must not share an
+    # identity. The two credential-looking ids below used to sanitise to
+    # one token, so the gate confused them; identity is now structural
+    # (a hash when the id itself looks like a credential), so each keeps
+    # its own identity and no secret reaches the audit log.
     gate = Gate(DEFAULT_POLICY, tmp_path / "ids.db")
     first_id = "key AKIAIOSFODNN7EXAMPLE"
     second_id = "key AKIAQRSTUVWXYZABCDEF"
     first = gate.evaluate(tool="list_tables", arguments={}, call_id=first_id)
     second = gate.evaluate(tool="list_tables", arguments={}, call_id=second_id)
     assert first.verdict == second.verdict == "allow"
-    assert first.call_id == second.call_id
+    assert first.call_id != second.call_id
+    # A credential-looking id is stored as its hash, never in plaintext.
+    assert first.call_id.startswith("sha256:")
+    assert second.call_id.startswith("sha256:")
     with pytest.raises(ValueError, match="duplicate call id"):
         gate.evaluate(tool="list_tables", arguments={}, call_id=first_id)
     gate.close()
 
 
-def test_sanitised_pending_id_collision_is_denied_without_losing_first(tmp_path):
+def test_distinct_pending_ids_no_longer_collide(tmp_path):
+    # Regression (Phase 5 fix round): two distinct raw ids that used to
+    # sanitise to one token now keep distinct pending entries. Neither
+    # is denied as a duplicate, and each resolves on its own id.
     gate = Gate(DEFAULT_POLICY, tmp_path / "pending.db")
     arguments = {"table": "orders", "id": 1, "fields": {}}
     first = gate.evaluate(
@@ -240,9 +251,36 @@ def test_sanitised_pending_id_collision_is_denied_without_losing_first(tmp_path)
         tool="update_row", arguments=arguments, call_id="key AKIAQRSTUVWXYZABCDEF"
     )
     assert first.verdict == "ask"
-    assert second.verdict == "deny"
-    assert second.reasons == ["duplicate_sanitised_id"]
+    assert second.verdict == "ask"
+    assert first.call_id != second.call_id
     assert gate.resolve(first.call_id, True, "reviewer") == "allow"
+    assert gate.resolve(second.call_id, True, "reviewer") == "allow"
+    gate.close()
+
+
+def test_control_char_only_ids_get_distinct_identities(tmp_path):
+    # Codex fix-round review, finding 1b: an id whose cleaning changes
+    # it is hashed on the RAW value, so two raw ids that differ only by
+    # a stripped control character get distinct identities and are never
+    # confused. (The first fix round kept the aliasing and pinned it
+    # here as the residual duplicate guard; hashing the raw id is
+    # strictly stronger, so the guard is no longer needed for it.)
+    # A call id that hashes is still resolvable through its decision id.
+    gate = Gate(DEFAULT_POLICY, tmp_path / "pending.db")
+    arguments = {"table": "orders", "id": 1, "fields": {}}
+    first = gate.evaluate(
+        tool="update_row", arguments=arguments, call_id="key\x01A"
+    )
+    second = gate.evaluate(
+        tool="update_row", arguments=arguments, call_id="keyA"
+    )
+    assert first.call_id != second.call_id
+    assert first.call_id.startswith("sha256:")
+    assert second.call_id == "keyA"
+    assert first.verdict == "ask"
+    assert second.verdict == "ask"
+    assert gate.resolve(first.call_id, True, "reviewer") == "allow"
+    assert gate.resolve(second.call_id, True, "reviewer") == "allow"
     gate.close()
 
 
