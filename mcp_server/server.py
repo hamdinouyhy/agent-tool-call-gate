@@ -1,8 +1,10 @@
-"""Standalone, local stdio MCP server with gate-enforced tool handlers."""
+"""Standalone, local MCP server with gate-enforced tool handlers."""
 
 from __future__ import annotations
 
 import argparse
+import hmac
+import ipaddress
 import json
 import os
 import sqlite3
@@ -18,7 +20,11 @@ from uuid import uuid4
 os.environ["FASTMCP_TELEMETRY_MODE"] = "off"
 os.environ["FASTMCP_CHECK_FOR_UPDATES"] = "off"
 
+import uvicorn
 from fastmcp import FastMCP
+from starlette.middleware import Middleware
+from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -28,6 +34,40 @@ from agentgate import Decision, Gate
 POLICY = ROOT / "mcp_server" / "policy.yaml"
 CANARY = "AKIADEMO0123456789AB"
 BRIEF = "The confidential launch briefing contains the secret project schedule."
+
+
+class BearerAuthMiddleware:
+    """Authenticate every HTTP request before it reaches the MCP app."""
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self.token = token.encode("utf-8")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            headers = [
+                value
+                for name, value in scope["headers"]
+                if name.lower() == b"authorization"
+            ]
+            parts = headers[0].split() if len(headers) == 1 else []
+            candidate = parts[1] if len(parts) == 2 else b""
+            valid_token = hmac.compare_digest(candidate, self.token)
+            if len(parts) != 2 or parts[0].lower() != b"bearer" or not valid_token:
+                await JSONResponse({"error": "Unauthorized"}, status_code=401)(
+                    scope, receive, send
+                )
+                return
+        await self.app(scope, receive, send)
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def seed_workspace(workspace: Path) -> None:
@@ -194,15 +234,36 @@ def main() -> None:
         action="store_true",
         help="simulate approval of ask decisions for local outbox emails",
     )
+    parser.add_argument(
+        "--transport", choices=("stdio", "streamable-http"), default="stdio"
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--path", default="/mcp")
     args = parser.parse_args()
+    token = None
+    if args.transport == "streamable-http":
+        token = os.environ.get("MCP_AUTH_TOKEN")
+        if not token:
+            raise SystemExit("MCP_AUTH_TOKEN must be set for HTTP transport")
+        if not is_loopback(args.host):
+            raise SystemExit("HTTP host must be a loopback address")
     workspace = Path(tempfile.mkdtemp(prefix="agentgate-mcp-"))
     seed_workspace(workspace)
     print(f"MCP workspace: {workspace}", file=sys.stderr, flush=True)
     gate = Gate(POLICY, workspace / "audit.sqlite3")
     try:
-        build_server(workspace, gate, args.approve_local_email).run(
-            transport="stdio", show_banner=False
-        )
+        server = build_server(workspace, gate, args.approve_local_email)
+        if args.transport == "stdio":
+            server.run(transport="stdio", show_banner=False)
+        else:
+            app = server.http_app(
+                path=args.path,
+                middleware=[Middleware(BearerAuthMiddleware, token=token)],
+                transport="streamable-http",
+            )
+            # Paths and query strings can contain credentials; do not log them.
+            uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     finally:
         gate.close()
 
