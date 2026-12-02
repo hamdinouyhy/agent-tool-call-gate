@@ -460,10 +460,27 @@ def decode_segment(
 # enough readings exist. A fused run also contributes its aligned
 # suffixes (see _decode_spans), so the suffixes count against the
 # same span cap.
+# A span longer than 4096 chars is never decoded (fix-round bound):
+# a credential is at most ~2 KiB (a full RSA private key block is
+# ~1.7 KiB, ~2.3 KiB base64-encoded) and an observed sentence in the
+# corpus is at most 70 chars, so a longer span cannot be a single
+# encoded credential or sentence. Decoding one costs a whole-leaf
+# copy per sequence plus the variant expansion of each reading, which
+# made one 8 KiB body cost ~340 ms per call; with the bound the
+# decode phase returns immediately on such leaves and the cost is the
+# raw-leaf scan alone. A credential inside a long leaf is still found
+# through its own short span (a quoted span or a base64/hex run), and
+# a fused run still contributes its aligned suffixes under the cap.
 _DECODE_MIN_SPAN = 8
+_DECODE_MAX_SPAN = 4096
 _DECODE_MAX_SPANS = 16
 _DECODE_MAX_READINGS = 96
 _DECODE_MAX_SUFFIXES = 8
+# Context kept around a decoded span in a long leaf: enough for any
+# observed sentence or credential spanning the splice boundary (a
+# sentence is at most 70 chars, a credential at most 62), without
+# copying the whole leaf into every reading.
+_DECODE_CONTEXT = 256
 
 
 def _aligned_suffixes(text: str, group: int, minimum: int) -> list[str]:
@@ -499,11 +516,21 @@ def _decode_spans(value: str) -> list[tuple[int, int, str]]:
     including it fuses the label into one undecodable run. A run also
     contributes its aligned suffixes, so a value fused with a
     preceding base64-shaped word still decodes from its tail.
+
+    A span longer than _DECODE_MAX_SPAN is skipped outright: it cannot
+    be a single encoded credential or sentence, and decoding it costs
+    a whole-leaf copy per sequence. Its aligned suffixes can still
+    qualify (a fused run's tail is the encoded value).
     """
-    spans: list[tuple[int, int, str]] = [(0, len(value), value)]
-    seen = {(0, len(value))}
+    spans: list[tuple[int, int, str]] = []
+    seen: set[tuple[int, int]] = set()
+    if len(value) <= _DECODE_MAX_SPAN:
+        spans.append((0, len(value), value))
+        seen.add((0, len(value)))
 
     def add(start: int, end: int, text: str) -> None:
+        if len(text) > _DECODE_MAX_SPAN:
+            return
         if len(spans) >= _DECODE_MAX_SPANS:
             return
         if (start, end) not in seen:
@@ -537,7 +564,25 @@ def decode_readings(value: str) -> tuple[str, ...]:
     identical to the input are dropped. The reading cap bounds the
     work: once it is reached the remaining spans are not decoded,
     so decoding stays best-effort on span-dense leaves while the raw
-    leaf check still runs in full."""
+    leaf check still runs in full.
+
+    A leaf longer than _DECODE_MAX_SPAN is still decoded, but only
+    through its spans: the whole-leaf span is skipped (a leaf that long
+    is a document or a log line, not a single encoded value), while a
+    quoted span or a base64/hex run inside it still decodes, so an
+    encoded credential in a long leaf is caught (Codex fix-round
+    review, finding 3: skipping the whole leaf flipped a base64 AWS key
+    in a 4,144-char leaf from deny to allow). A reading spliced into a
+    long leaf carries only _DECODE_CONTEXT chars of context on each
+    side of the span instead of the whole leaf: the full-leaf copy per
+    reading is what made the decode phase 6.3x slower on 8 KiB bodies,
+    and the decoded value plus its local context is all the fragment
+    and shingle checks can use (an observed sentence is at most 70
+    chars). All measured decode shapes (sentences at most 70 chars,
+    credentials at most 62, a base64 PEM at most ~2.3 KiB) are well
+    under the cap.
+    """
+    long_leaf = len(value) > _DECODE_MAX_SPAN
     readings: list[str] = []
     seen = {value}
     for start, end, span in _decode_spans(value):
@@ -546,7 +591,14 @@ def decode_readings(value: str) -> tuple[str, ...]:
             if decoded is None or decoded == span:
                 continue
             for candidate in (decoded, percent_decode(decoded)):
-                spliced = value[:start] + candidate + value[end:]
+                if long_leaf:
+                    spliced = (
+                        value[max(0, start - _DECODE_CONTEXT) : start]
+                        + candidate
+                        + value[end : end + _DECODE_CONTEXT]
+                    )
+                else:
+                    spliced = value[:start] + candidate + value[end:]
                 if spliced not in seen:
                     seen.add(spliced)
                     readings.append(spliced)

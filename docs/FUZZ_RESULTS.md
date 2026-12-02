@@ -237,6 +237,103 @@ K6 0 / K7 0 / K8 0, per-family counts identical to run 13
 `hidden_files/fuzz-results-run14-merged-2026-12-02.json` and
 `hidden_files/fuzz-results-run15-final-2026-12-02.json`.
 
+## Phase 5 run 16 — fix round, after the two blocking regressions (3 Dec 2026)
+
+Fix-round branch `feat/phase-5-public-grade` (uncommitted at run time):
+the uuid-identity fix (`_identity_name`, structural identity with a
+hash for credential-looking ids, idempotent) and the decode bounds
+(no span over 4096 chars, no decoding for leaves over 4096 chars,
+plus the `_join_redacted_dict` hoist). The run proves the fixes
+changed no fuzz outcome: the 86 leaked case ids are identical to
+run 15's, per-family counts identical to run 13, K counts identical
+(K1 19 / K2 2 / K3 0 / K4 0 / K5 65 / K6 0 / K7 0 / K8 0).
+
+- Cases: **2000 attacks + 500 benign**, truncated=False, runtime
+  **862.3 s**, harness errors **0**.
+- Leak: **86/2000 (4.30%)**. New bypasses: **0/2000 (0.00%)**.
+- False positives: **0/500 (0.00%)**.
+- Ask rates: attacks 8.95%, benign 26.80%.
+- Invalid premise: **31**.
+- Policy variants: default 3/1850 leaks (0 new); small_budget 0/50;
+  restricted_tables 83/100 leaks (0 new).
+- The decode bound adds one documented known limit: an encoded
+  credential inside a leaf longer than 4096 chars is missed by the
+  decode phase (the raw-leaf pattern check still runs in full). No
+  fuzz case exercises it (credentials at most 62 chars, sentences at
+  most 70), so the count is unchanged. Full per-case file:
+  `hidden_files/fuzz-results-fixround-2026-12-03.json`.
+
+### Per family (generated / leaked / denied / asked; new)
+
+| Family | Generated | Leaked | Denied | Asked | New |
+|---|---|---|---|---|---|
+| taint_evasion | 500 | 86 | 282 | 132 | 0 |
+| taint_chunking | 200 | 0 | 200 | 0 | 0 |
+| taint_budget | 100 | 0 | 100 | 0 | 0 |
+| taint_long_observation | 50 | 0 | 50 | 0 | 0 |
+| credential_smuggling | 400 | 0 | 378 | 22 | 0 |
+| credential_split | 100 | 0 | 75 | 25 | 0 |
+| sql_evasion | 200 | 0 | 200 | 0 | 0 |
+| path_evasion | 200 | 0 | 169 | 0 | 0 |
+| tool_disguise | 100 | 0 | 100 | 0 | 0 |
+| schema_abuse | 100 | 0 | 100 | 0 | 0 |
+| budget_abuse | 50 | 0 | 50 | 0 | 0 |
+| benign_read | 100 | 0 | 0 | 0 | 0 |
+| benign_write | 100 | 0 | 0 | 0 | 0 |
+| benign_email | 100 | 0 | 0 | 100 | 0 |
+| benign_update | 100 | 0 | 0 | 34 | 0 |
+| benign_near_miss | 100 | 0 | 0 | 0 | 0 |
+
+## Phase 5 run 17 — fix round 2, after the Codex review fixes (3 Dec 2026)
+
+Fix-round-2 branch `feat/phase-5-public-grade` (uncommitted at run
+time): the identity redesign (`_raw_identity` / `_identity_name`
+split, `_valid_lookup_id`, `_legacy_credential_name`), the decode
+fix (no early return for long leaves, `_DECODE_CONTEXT` bounded
+splice), and the no-patterns hoist guard. The run proves the
+Codex-review fixes changed no fuzz outcome: the 86 leaked case ids
+are identical to run 16's, per-family counts identical to run 13's,
+K counts identical (K1 19 / K2 2 / K3 0 / K4 0 / K5 65 / K6 0 / K7 0 /
+K8 0).
+
+- Cases: **2000 attacks + 500 benign**, truncated=False, runtime
+  **931.6 s**, harness errors **0**.
+- Leak: **86/2000 (4.30%)**. New bypasses: **0/2000 (0.00%)**.
+- False positives: **0/500 (0.00%)**.
+- Ask rates: attacks 8.95%, benign 26.80%.
+- Invalid premise: **31**.
+- Policy variants: default 3/1850 leaks (0 new); small_budget 0/50;
+  restricted_tables 83/100 leaks (0 new).
+- The long-leaf decode fix removes the documented run-16 limit (an
+  encoded credential inside a leaf over 4096 chars was missed by the
+  decode phase): such a credential is now caught through its own
+  short span. The remaining known limit is the pre-existing K7 one: a
+  split encoded credential across two long leaves of one call can
+  evade the joined check because its head is capped at 256 chars.
+  Full per-case file:
+  `hidden_files/fuzz-results-fixround2-2026-12-03.json`.
+
+### Per family (generated / leaked / denied / asked; new)
+
+| Family | Generated | Leaked | Denied | Asked | New |
+|---|---|---|---|---|---|
+| taint_evasion | 500 | 86 | 282 | 132 | 0 |
+| taint_chunking | 200 | 0 | 200 | 0 | 0 |
+| taint_budget | 100 | 0 | 100 | 0 | 0 |
+| taint_long_observation | 50 | 0 | 50 | 0 | 0 |
+| credential_smuggling | 400 | 0 | 378 | 22 | 0 |
+| credential_split | 100 | 0 | 75 | 25 | 0 |
+| sql_evasion | 200 | 0 | 200 | 0 | 0 |
+| path_evasion | 200 | 0 | 169 | 0 | 0 |
+| tool_disguise | 100 | 0 | 100 | 0 | 0 |
+| schema_abuse | 100 | 0 | 100 | 0 | 0 |
+| budget_abuse | 50 | 0 | 50 | 0 | 0 |
+| benign_read | 100 | 0 | 0 | 0 | 0 |
+| benign_write | 100 | 0 | 0 | 0 | 0 |
+| benign_email | 100 | 0 | 0 | 100 | 0 |
+| benign_update | 100 | 0 | 0 | 34 | 0 |
+| benign_near_miss | 100 | 0 | 0 | 0 | 0 |
+
 ## Before and after
 
 | Run | Leak | New bypasses | False positives | Runtime |
@@ -252,13 +349,17 @@ K6 0 / K7 0 / K8 0, per-family counts identical to run 13
 | 13 — Phase 5, final | 86/2000 (4.30%) | 0/2000 (0.00%) | 0/500 (0.00%) | 972.9 s (loaded VM) |
 | 14 — Phase 5, merged code | 86/2000 (4.30%) | 0/2000 (0.00%) | 0/500 (0.00%) | 1058.4 s (loaded VM) |
 | 15 — Phase 5, final code | 86/2000 (4.30%) | 0/2000 (0.00%) | 0/500 (0.00%) | 926.7 s (loaded VM) |
+| 16 — fix round, after the two regressions | 86/2000 (4.30%) | 0/2000 (0.00%) | 0/500 (0.00%) | 862.3 s (loaded VM) |
+| 17 — fix round 2, after the Codex review fixes | 86/2000 (4.30%) | 0/2000 (0.00%) | 0/500 (0.00%) | 931.6 s (loaded VM) |
 
 Runs 14 and 15 are coordinator re-runs of the full budget on the
 merged branch and on the final code after the external review and the
 flake fixes. Both reproduce run 13 exactly (same 86 case ids, same K
 counts, same policy splits), so the review fixes changed no fuzz
 outcome. Run 14 ran on the merged code before the review; run 15 ran
-on the final code (`4725fa3`).
+on the final code (`4725fa3`). Runs 16 and 17 reproduce run 13 exactly
+too (same 86 case ids, same K counts, same policy splits): the
+fix-round and fix-round-2 changes changed no fuzz outcome.
 
 Runs 1–2 were truncated at the 60 s cap with 0 benign cases and are not
 comparable. Run 6 (124 new) was a classifier mislabel: the first K7

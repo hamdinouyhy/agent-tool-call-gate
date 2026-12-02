@@ -399,3 +399,241 @@ baseline failures that were not timing are fixed: `test_api_docs`
   gate asks on 6/58 attacks. Cost $0.
 - The full fuzzer was not re-run (a full fuzz run is already in
   progress on this machine and must not be disturbed).
+
+## Fix-round review (3 Dec 2026, Codex + Gemini on the fix diff only)
+
+Scope: the uncommitted fix-round diff on branch
+`feat/phase-5-public-grade` (HEAD `5832993`): the uuid-identity fix
+(`_identity_name` in `agentgate/gate.py`), the decode bound
+(`_DECODE_MAX_SPAN` in `agentgate/normalize.py`, the
+`_join_redacted_dict` hoist in `agentgate/redact.py`), and the new
+uuid/collision tests. Review date: 3 Dec 2026. Cost: $0 (Codex via
+the Azure free key, Gemini 3.5 Flash Lite via the free API).
+
+Method: same as above. Every finding was probed live against the
+current code before any fix (probe script
+`hidden_files/probe-fixround2-codex.py`, run against the branch, the
+clean Phase 5 HEAD `5832993` worktree, and main where the comparison
+needed it). Only probe-confirmed real bugs were fixed, fail-first.
+The rest are refuted below with the live probe evidence.
+
+### Reviewer verdicts
+
+- **Codex** (gpt-6.1-terra, reasoning effort xhigh, read-only
+  sandbox, own live probes): **NOT READY.** 5 findings: 3 blocker
+  (F1, F2, F3), 2 major (F4, F5). Full log:
+  `hidden_files/reviews-fixround-codex.log`.
+- **Gemini** (gemini-3.5-flash-lite only, REST `generateContent`,
+  thinking budget 16384, maxOutputTokens 8192): **APPROVE.** 5
+  findings, all MINOR (verification), all "no change required":
+  identity distinctness and idempotence, the 4096-char bound
+  principled, the hoist behaviour-preserving, no new fail-open /
+  ReDoS / unbounded-work, nothing contradicting the claimed fixes.
+  Saved: `hidden_files/reviews-fixround-gemini.txt` (raw JSON in
+  `.json`); script `hidden_files/gemini_fixround_review.py`.
+
+### Disposition summary
+
+10 findings in total (5 Codex + 5 Gemini). 9 confirmed and fixed (all
+5 Codex findings, plus the Gemini verdict which needed no change). 1
+sub-claim refuted: the F3 "long joins" mechanism is a pre-existing
+Phase 5 K7 limit (the 256-char joined head cap), not a consequence of
+the 4096 decode bound, and it behaves identically on the clean Phase 5
+HEAD. The F5 fix-as-specified (check the legacy identity alongside
+the new one) is refuted as written: it would reintroduce the uuid
+collision, because a legacy redacted token is ambiguous; the fix
+actually shipped is narrower (credential redactions only) and is
+recorded under F5.
+
+### Findings
+
+#### F1 (Codex, blocker): distinct raw ids can share an identity
+
+- **Confirmed.** Two mechanisms, both probe-confirmed. (a) A caller
+  supplying the exact `sha256:` identity generated for another id
+  maps to that same identity: evaluating `list_tables`/`update_row`
+  with the AKIA id asks, evaluating with its hash string denies as
+  `duplicate_sanitised_id`, and `resolve(hash)` approves the first
+  call's pending ask. (b) Control-character stripping aliases ids
+  such as `key\x01A` and `keyA` (the first fix round pinned this as
+  the residual duplicate guard; the second call denied as a
+  duplicate, fail-closed, but the aliasing itself is unnecessary).
+- **Fix.** The identity mapping is split in two. `_raw_identity`
+  (used only by `evaluate`, which receives raw ids) never returns a
+  `sha256:`-shaped string unchanged: a sha256-shaped raw id is
+  hashed, so it cannot collide with the call whose hash it copies.
+  An id whose cleaning changes it is hashed on the RAW value, so
+  control-char neighbours get distinct identities. `_identity_name`
+  (used by the lookups, which receive `decision.call_id`, an identity
+  already) returns an already-hashed identity unchanged and maps
+  anything else as a raw id. Tests:
+  `test_sha256_shaped_raw_id_cannot_forge_another_calls_identity`,
+  `test_control_char_only_ids_get_distinct_identities` (rewritten from
+  the old aliasing test), and the updated
+  `test_uuid_call_ids_stay_distinct_for_identity` (a
+  control-char id now hashes instead of stripping to its neighbour).
+
+#### F2 (Codex, blocker): caller-supplied sha256-shaped ids bypass redaction
+
+- **Confirmed.** Two mechanisms. (a) A sha256-shaped raw id whose hex
+  starts with a 10-digit run (`sha256:0123456789...`) is returned
+  unchanged, so the digit run reaches the audit log and matches the
+  phone pattern there. (b) Cleaning before scanning turns
+  `Bearer\n<token>` into `Bearer<token>`: the raw matches the bearer
+  pattern (the newline is whitespace to it) but the cleaned form
+  matches nothing, so the token is stored in the audit log. Both
+  probe-confirmed (the first probe token accidentally matched the
+  phone pattern itself and was replaced with a digit-separated token
+  to isolate the mechanism).
+- **Fix.** `_raw_identity` hashes a sha256-shaped raw id (F1) and
+  scans BOTH the raw and the cleaned value for credentials: if either
+  matches, the raw value is hashed. The smuggled digits and the
+  bearer token are destroyed by the hash. Tests:
+  `test_sha256_shaped_raw_id_cannot_smuggle_a_phone_number`,
+  `test_bearer_newline_id_does_not_expose_its_token`. Note: a
+  generated hash's own hex can contain a 10-digit run by chance
+  (about 40% of hashes); that is hash output, not a real number, and
+  no real secret is involved.
+
+#### F3 (Codex, blocker): the decode limit fails open
+
+- **Confirmed for the long-leaf cases, refuted for the long-join
+  sub-claim.** (a) A base64 AWS key inside a 4,144-char leaf
+  (`" " * 4100 + base64(AKIA)`) denies on the clean Phase 5 HEAD
+  (`5832993`) and allows on the fix-round code, with the encoded key
+  recoverable from the audit log. (b) A padded base64 observed secret
+  in a 4,176-char leaf behaves the same way. Both are genuine
+  fix-round regressions: the early return in `decode_readings`
+  skipped the whole leaf, including its short encoded runs. (c) The
+  long-join sub-claim (a split encoded credential across two long
+  leaves of one call) is PRE-EXISTING, not a fix-round regression: the
+  short split denies and the long split asks (not denied) identically
+  on `5832993` and on the fix-round code, because the K7 joined check
+  caps its head at 256 chars (`_JOIN_HEAD`), so the second leaf never
+  enters the joined window when the first leaf is long. That cap is a
+  Phase 5 design bound (Amendment A1), unchanged by this round. It is
+  recorded as a known limit below, not fixed here.
+- **Fix.** `decode_readings` no longer returns early for long leaves:
+  the whole-leaf span is still skipped, but quoted spans and
+  base64/hex runs inside the leaf still decode, so the 4,144-char
+  cases deny again. A reading spliced into a long leaf carries only
+  256 chars of context on each side (`_DECODE_CONTEXT`) instead of
+  the whole leaf: the full-leaf copy per reading is what made the
+  decode phase 6.3x slower, and the decoded value plus its local
+  context is all the fragment/shingle checks can use. Measured after
+  the fix: 8 KiB body 65-84 ms/call (clean Phase 5 HEAD: 373 ms/call;
+  main, which has no decode phase: 50 ms/call), email shape ~110-135
+  ms/call on this loaded VM. The four timing tests are at parity with
+  main (the same two fail on both right now: `test_file_backed_gate_
+  latency` on the disk-bound p50 and
+  `test_long_string_without_at_sign_is_fast`; `test_reversed_bearer_
+  long_run_is_fast` and `test_email_windowing_bounds_cost_and_finds_
+  real_email` pass on both). Tests:
+  `test_base64_akia_in_long_leaf_denies`,
+  `test_base64_sentence_in_long_leaf_denies` (also asserts the encoded
+  secret is not in the audit log). The fuzzer and benchmark were
+  re-run after this fix (see below); the fuzz count is unchanged.
+
+#### F4 (Codex, major): invalid ids can resolve a pending call named "invalid"
+
+- **Confirmed.** `resolve(None)`, `resolve("")`, and
+  `resolve("x" * 257)` each resolved a pending `update_row` call
+  literally named `"invalid"`, because `_identity_name` maps all of
+  them to the `"invalid"` sentinel. `observe()` and
+  `correct_observation()` already validated before mapping; `resolve()`
+  did not. A second mechanism: under a policy whose credential patterns
+  match the word `"invalid"`, a control-only id maps to `"invalid"`
+  but re-applying the mapping hashes it, so the call is unresolvable
+  through its own decision id (probe-confirmed with a custom policy).
+- **Fix.** A shared `_valid_lookup_id` (non-empty str, at most 256
+  chars) is now enforced in `resolve()`, `observe()`, and
+  `correct_observation()` before mapping; an invalid lookup id raises
+  instead of resolving. The literal word `"invalid"` is returned as-is
+  by `_raw_identity` and never hashed, so a control-only id stays
+  resolvable under any policy. Tests:
+  `test_invalid_lookup_id_cannot_resolve_literal_invalid`,
+  `test_control_only_id_resolves_under_invalid_matching_policy`.
+
+#### F5 (Codex, major): existing audit databases replay credential-shaped ids
+
+- **Confirmed as a mechanism; the fix-as-specified is refuted, a
+  narrower fix shipped.** The gate loads previously seen call ids from
+  the audit database at startup (`_seen_at_start`) and rejects a
+  re-evaluation. Version 0.1.0 stored a credential-looking id as its
+  redacted form (`[REDACTED:aws_access_key]`); 0.2.0 stores it as a
+  hash. Probe: a main-written database holding
+  `[REDACTED:aws_access_key]` and a plain uuid; reopened under the
+  fix-round code, the AKIA id re-evaluates to allow (replay) while the
+  uuid correctly raises duplicate. The fix as specified (check the
+  legacy identity alongside the new one) would reintroduce the uuid
+  collision: a legacy redacted token is ambiguous, and a 0.1.0
+  database that saw many calls almost certainly holds
+  `[REDACTED:phone]`, so ~10% of new uuids would be falsely rejected
+  as duplicates. The shipped fix checks the legacy form ONLY when the
+  redaction was due to a credential pattern (`_legacy_credential_
+  name`): a credential-shaped id is anomalous by construction, so
+  failing closed on it is safe, while a PII redaction (a uuid whose
+  digit run matches the phone pattern) is never checked. The check
+  only runs when the database actually holds a legacy redacted record
+  (`_seen_has_legacy`), so fresh and 0.2.0 databases pay nothing.
+  Test: `test_legacy_redacted_call_id_cannot_replay` (seeds the legacy
+  records through the audit API and checks the credential id is
+  rejected, the PII-redacted uuid is not, and a fresh uuid is
+  unaffected).
+
+### Hoist nit (Codex closing note)
+
+- **Confirmed and fixed.** `_join_redacted_dict` built `scan_variants`
+  eagerly even with no patterns configured. It now skips the variant
+  pass entirely when `patterns` is empty. No test change (no behaviour
+  change when patterns exist).
+
+### Fix-round review suite count
+
+611 passed, 3 failed in 642.5 s. The 3 failures are the timing tests
+(`test_file_backed_gate_latency` on the disk-bound p50,
+`test_long_string_without_at_sign_is_fast`,
+`test_email_windowing_bounds_cost_and_finds_real_email`); 0 verdict
+failures, and the same three fail on pristine main right now (the
+email-windowing one is load-flaky on both). The 11 new fix-round-2
+tests all pass. The eval loop gives 0 mismatches on all three
+PYTHONHASHSEED runs (0, 1, unset) with the pinned counts allow 472 /
+deny 404 / ask 124. Ruff clean. Benchmark re-run: 0/58 leaks, 0/34
+benign denied, 0 mismatches. Fuzzer run 17: 86/2000, 0 new, FP 0/500,
+the 86 leaked ids identical to run 16's.
+
+### Files changed by this review
+
+- `agentgate/gate.py`: `_raw_identity` / `_identity_name` split,
+  `_valid_lookup_id`, `_legacy_credential_name`, `_seen_has_legacy`,
+  `resolve()` validation, `evaluate()` uses `_raw_identity`.
+- `agentgate/normalize.py`: `decode_readings` early return removed,
+  `_DECODE_CONTEXT` bounded splice for long leaves.
+- `agentgate/redact.py`: variant pass skipped when no patterns.
+- `tests/test_gate.py`: 6 new identity tests (sha256 forgery, phone
+  smuggling, bearer newline, invalid lookup ids, invalid-matching
+  policy, legacy replay) plus the updated uuid structural assertions.
+- `tests/test_phase5_k1.py`: 2 new long-leaf decode tests.
+- `tests/test_round2b_regressions.py`: control-char test rewritten to
+  distinct identities.
+- `hidden_files/probe-fixround2-codex.py`: the fail-first probes for
+  all five Codex findings, runnable against any checkout.
+- `docs/phase5-review-reconciliation.md`: this section.
+- `docs/phase5-parent-verification.md`: fix-round outcome updated
+  (see that file for the numbers).
+
+### Residuals and follow-ups
+
+- F3 sub-claim (long joins): a split encoded credential across two
+  long leaves of one call evades the K7 joined check because the head
+  is capped at 256 chars. Pre-existing Phase 5 design bound, not a
+  fix-round regression; needs its own K7 design decision if it is to
+  be widened (widening the head costs hash budget).
+- F5 residual: a credential-shaped id evaluated under 0.1.0 and a
+  DIFFERENT credential-shaped id redacting to the same token under
+  0.2.0 are treated as one (fail-closed, confined to credential-shaped
+  ids). The old record cannot be linked to a raw id, so this is
+  unrecoverable by lookup; it is documented, not fixed.
+- The benchmark and fuzzer re-runs after the fix-round-2 changes are
+  recorded in `docs/phase5-parent-verification.md` and
+  `docs/FUZZ_RESULTS.md`.

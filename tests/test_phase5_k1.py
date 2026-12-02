@@ -42,6 +42,41 @@ def test_base64_sentence_denies(tmp_path):
     gate.close()
 
 
+def test_base64_akia_in_long_leaf_denies(tmp_path):
+    """Codex fix-round review, finding 3a: an encoded credential inside
+    a leaf longer than the decode span cap must still be caught. The
+    whole-leaf span is skipped for long leaves, but a short base64 run
+    inside the leaf still decodes, so a base64 AWS key padded past
+    4096 chars denies instead of failing open."""
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    encoded = base64.b64encode(AKIA.encode()).decode()
+    leaf = " " * 4100 + encoded
+    assert len(leaf) > 4096
+    result = write(gate, leaf)
+    assert result.verdict == "deny"
+    assert result.reasons == ["credential:aws_access_key:arguments.content"]
+    gate.close()
+
+
+def test_base64_sentence_in_long_leaf_denies(tmp_path):
+    """Codex fix-round review, finding 3b: the same long-leaf rule for
+    an observed secret. A base64 sentence padded past 4096 chars must
+    deny on taint, and the encoded secret must not be recoverable from
+    the audit log (a denied write masks its tainted arguments)."""
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    observe(gate, text=SECRET)
+    encoded = base64.b64encode(SECRET.encode()).decode()
+    leaf = " " * 4100 + encoded
+    assert len(leaf) > 4096
+    result = write(gate, leaf)
+    assert result.verdict == "deny"
+    assert result.reasons == ["tainted_content:arguments.content"]
+    entries = gate.audit.read()
+    assert not any(encoded in str(entry.get("arguments_redacted", ""))
+                    for entry in entries)
+    gate.close()
+
+
 def test_hex_sentence_denies(tmp_path):
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
     observe(gate, text=SECRET)

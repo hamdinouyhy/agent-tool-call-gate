@@ -166,19 +166,25 @@ def _join_redacted_dict(value: dict, policy: Policy) -> dict:
     # Variant-only matches (see the docstring): a decoded or respelled
     # reading of the join that matches a pattern masks every string
     # leaf of this flat dict, since no span can say which leaves the
-    # credential came from.
-    if not any(isinstance(item, (dict, list)) for item in value.values()):
+    # credential came from. The variants are built once, outside the
+    # per-pattern loop: rebuilding them for every pattern costs a full
+    # rescan of a long join once per pattern. With no patterns
+    # configured there is nothing to match, so the scan is skipped
+    # entirely instead of running eagerly.
+    if patterns and not any(isinstance(item, (dict, list)) for item in value.values()):
+        plain_variants = scan_variants(plain)[1:]
+        stripped_variants = None
         for pattern in patterns:
             variant_match = any(
-                has_pattern(pattern, variant)
-                for variant in scan_variants(plain)[1:]
-            ) or (
-                stripped != plain
-                and any(
-                    has_pattern(pattern, variant)
-                    for variant in scan_variants(stripped)[1:]
-                )
+                has_pattern(pattern, variant) for variant in plain_variants
             )
+            if not variant_match and stripped != plain:
+                if stripped_variants is None:
+                    stripped_variants = scan_variants(stripped)[1:]
+                variant_match = any(
+                    has_pattern(pattern, variant)
+                    for variant in stripped_variants
+                )
             if variant_match:
                 for path, _, _, _ in leaves:
                     overlaps.setdefault(path, pattern.name)

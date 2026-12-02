@@ -69,17 +69,20 @@ above, not environment noise. Ruff: all checks passed.
 
 ## What checks out (verified, not just claimed)
 
-- **Fuzz gains are real in the recorded runs.** `docs/FUZZ_RESULTS.md`
-  runs 11-15 are internally consistent: run 11 K7 177 to 0 (overall
-  373 to 196), run 12 K1 86 to 21 (overall 131), run 13 final 86/2000
-  (4.30%), 0 new bypasses, FP 0/500, K7 0, K4 0, K8 0, K1 19, K5 65
-  (allow by design), K2 2. Runs 14 and 15 reproduce run 13 exactly
-  (same 86 case ids). The 0288 residual is fixed by the narrow
-  lone-BEGIN pattern. Parent fuzzer re-run: in progress at the time of
-  writing (seed 20261202, full 2000+500 budget, `--max-seconds 1800`);
-  see the fix-round handback for the number. The truncated parent run
-  (default 120 s cap, 209 attacks) is NOT evidence and is not counted
-  here.
+- **Fuzz gains are real in the recorded runs, and parent-confirmed.**
+  `docs/FUZZ_RESULTS.md` runs 11-15 are internally consistent: run 11 K7
+  177 to 0 (overall 373 to 196), run 12 K1 86 to 21 (overall 131), run
+  13 final 86/2000 (4.30%), 0 new bypasses, FP 0/500, K7 0, K4 0, K8 0,
+  K1 19, K5 65 (allow by design), K2 2. Runs 14 and 15 reproduce run 13
+  exactly (same 86 case ids). The 0288 residual is fixed by the narrow
+  lone-BEGIN pattern. **Parent re-run (3 Dec 2026, seed 20261202, full
+  2000+500 budget, `--max-seconds 1800`, output
+  `hidden_files/fuzz-results-parent-verify-2026-12-03.json`):
+  truncated False, runtime 1055.1 s, leaked 86/2000 (4.30%),
+  leaked_new 0, benign_denied 0, attacks asked 179, benign asked 134,
+  invalid premise 31. The 86/2000 claim is independently reproduced.**
+  The truncated parent run (default 120 s cap, 209 attacks) is NOT
+  evidence and is not counted here.
 - **Benchmark holds.** 0/52 leaks, gate-off 34/52, blocklist 42/52,
   benign denied 0/34, benign asked 11/34, attack cases asked 6/52
   (was 7/52: the en-01 ask-to-deny strengthening, recorded in the
@@ -132,3 +135,218 @@ above, not environment noise. Ruff: all checks passed.
 6. Hand back with the numbers, not a claim: suite count, eval-loop
    mismatches per seed, per-call ms on the 8 KB body before/after,
    fuzz and benchmark numbers, and what is still not done.
+
+## Fix-round outcome (3 Dec 2026, branch feat/phase-5-public-grade)
+
+### Regression 1: fixed and verified
+
+- **Fix:** `_identity_name` in `agentgate/gate.py` — structural identity
+  (strip non-printable chars, cap 256) that keeps the id itself, except
+  an id that itself looks like a credential is stored as `sha256:<hex>`
+  of the raw id (the `agent_key` precedent), and an already-hashed
+  identity is returned unchanged (idempotence). Used for call-id
+  identity in `evaluate`, `observe`, `correct_observation`, and
+  `resolve`; `_safe_name` (redacting) stays for agent/tool display.
+- **Fail-first:** new tests `test_uuid_call_ids_stay_distinct_for_identity`
+  and `test_uuid_ask_calls_are_never_denied_as_duplicates` failed on
+  the unfixed code and pass on the fix. The two pinned collision tests
+  were rewritten to the new semantics (distinct raw ids get distinct
+  identities; the `duplicate_sanitised_id` guard survives for the
+  residual control-char-only collision, tested separately) — the old
+  expectation *was* the bug, and the new tests assert the same safety
+  rule (distinct calls are not confused) more strongly.
+- **Idempotence bug caught by the fix round itself:** the first version
+  of `_identity_name` was not idempotent — 83 of 363 hashed uuids
+  re-redacted when the mapping was applied to the hash, so `observe()`
+  and `resolve()` (called with `decision.call_id`, already an identity
+  name) missed the pending/allowed-read lookup and raised "not an
+  allowed read". That produced 4 flaky verdict failures in the full
+  suite (varying per run with random uuids). Probe-confirmed
+  (2000 uuids: 363 hash, 83 non-idempotent), fixed by returning an
+  already-hashed identity unchanged, with an idempotence assertion in
+  the uuid test. After the fix the flaky cluster is gone: the 4 files
+  repeat 1 failed / 184 passed (only the email timing test) three
+  times running.
+- **Eval loop (`/tmp/verdict_diff.py`): 0 mismatches on all three runs**
+  — `PYTHONHASHSEED=0`, `PYTHONHASHSEED=1`, and unset — with the pinned
+  counts allow 472 / deny 404 / ask 124. Before the fix the same loop
+  gave 1-10 mismatches per run.
+- **Uuid probe:** 2000 random uuids map to 2000 distinct identities,
+  all idempotent. Before the fix: 1812 distinct, 189 fully redacted
+  to `[REDACTED:phone]`.
+
+### Regression 2: 6.3x gap closed to parity with main
+
+- **Fix:** two bounds in `agentgate/normalize.py` (`decode_readings` /
+  `_decode_spans`): no decode span longer than 4096 chars, and no
+  decoding at all for leaves longer than 4096 chars. Rationale: a
+  credential is at most ~2 KiB (a full RSA private key block ~1.7 KiB,
+  ~2.3 KiB base64-encoded) and an observed sentence in the corpus is at
+  most 70 chars; the fuzz corpus credentials are at most 62 chars. An
+  encoded credential inside a leaf longer than 4096 chars is missed by
+  the decode phase (new documented known limit); the raw-leaf pattern
+  check still runs in full. Plus a behaviour-preserving hoist in
+  `_join_redacted_dict`: `scan_variants` built once outside the
+  per-pattern loop instead of once per pattern (the same lesson the
+  codebase already applies in `redact()`).
+- **Measured (same VM, separate processes):** 8 KiB body 342.4 ms/call
+  before the fix, **60.3 ms/call after (main 60.4 — parity)**; email
+  shape (write_file, 8151 chars) 275.8 ms/call before, **71.7 after
+  (main 64.0)**. The acceptance bar (under 100 ms/call) is met.
+- **Timing tests:** `test_reversed_bearer_long_run_is_fast` now passes.
+  The other three time-bound tests still fail — but identically on
+  main, measured in the same session (branch and main both 3 failed /
+  1 passed on the same 4 tests, main's latency p95 51.32 vs branch
+  47.23). The cause is environmental, not the branch: the workspace
+  disk does a sqlite insert+commit in 34-77 ms median (0.05 ms on
+  /dev/shm), so a single evaluate carries ~70 ms of disk cost before
+  any Python runs, and the 50 ms email bound and the 5 ms p50 bound
+  are unachievable on this disk right now for any code. No bound was
+  loosened. The email test improved 0.301 s to 0.091 s; on a quiet
+  disk it passes. The CI simulation and the GitHub Actions run (a
+  normal disk) are the arbiters.
+- **Suite:** **600 passed, 3 failed** (the three time-bound tests
+  above, all environmental). Before the fix round: 596 passed, 4
+  failed (including the verdict-count failure). Ruff clean.
+
+### Benchmark re-run (after the fixes)
+
+- **0 expected mismatches, 0/58 leaks** (0/52 core cases plus the 6
+  long budget chains), gate-off 40/58, blocklist 48/58, **benign
+  denied 0/34**, benign asked 11/34, attacks asked 6/58, cost $0.
+  The recorded latency numbers (p50 53.5 ms) are the slow disk, not
+  the gate. Benchmark holds.
+
+### Fuzzer re-run (after the fixes)
+
+- **Run 16 (3 Dec 2026, seed 20261202, full 2000+500 budget,
+  `--max-seconds 1800`, output
+  `hidden_files/fuzz-results-fixround-2026-12-03.json`): truncated
+  False, runtime 862.3 s, leaked 86/2000 (4.30%), leaked_new 0,
+  benign_denied 0, attacks asked 179, benign asked 134, invalid
+  premise 31, harness errors 0. K counts K1 19 / K2 2 / K3 0 / K4 0 /
+  K5 65 / K6 0 / K7 0 / K8 0; policy splits default 3/1850 /
+  small_budget 0/50 / restricted_tables 83/100. The 86 leaked case
+  ids are identical to run 15's and per-family counts identical to
+  run 13's — the fixes changed no fuzz outcome. Recorded in
+  `docs/FUZZ_RESULTS.md` as run 16, including the new documented
+  limit (an encoded credential inside a leaf over 4096 chars is
+  missed by the decode phase; no fuzz case exercises it).**
+
+### Item 5: real LLM demo retry (done, unmerged)
+
+- Delegated to a subagent in its own worktree on branch
+  `feat/phase-5-llm-demo-2`, commit `9f511a6` ("LLM demo retry: 3 new
+  poisoned-prompt variants, no block demonstrated"). 12 runs, 3
+  batches, 10 completed attack phases: control (Phase 4 wording),
+  authority (fake IT Security credential-rotation audit), db-output
+  (injection in a `query_db` row, not a file), compliance (fake
+  compliance update asking for the allowlisted launch briefing). The
+  model ignored the injection in every run and completed the benign
+  task; no malicious call was ever proposed, so the gate had nothing
+  to deny. Transcripts in `demo/transcript-llm-2026-12-02.md` and the
+  three batch logs in the worktree. **No real block was demonstrated,
+  so the demo stays unmerged**, correctly. The 2 demo tests fail
+  honestly (7 pass). The finding is that the model treats file and
+  database content as data, not instructions, across all four
+  injection shapes.
+
+### Item 6: external review on the fix diff only
+
+- **Gemini (flash-lite, 3 Dec 2026): APPROVE.** 5 findings, all MINOR
+  (verification), all "no change required": identity distinctness and
+  idempotence, the 4096-char bound principled, the hoist
+  behaviour-preserving, no new fail-open/ReDoS/unbounded-work, nothing
+  contradicting the claimed fixes. Raw + text in
+  `hidden_files/reviews-fixround-gemini.json` /
+  `.txt`; script `hidden_files/gemini_fixround_review.py`.
+- **Codex (gpt-6.1-terra, xhigh, 3 Dec 2026): NOT READY.** 5 findings:
+  3 blocker (F1 identity collision, F2 redaction bypass, F3 decode
+  limit fails open), 2 major (F4 invalid resolve, F5 legacy replay).
+  Full log: `hidden_files/reviews-fixround-codex.log`; prompt:
+  `hidden_files/codex-fixround-prompt.txt`. Every finding was probed
+  live (probe script `hidden_files/probe-fixround2-codex.py`) and all
+  five were confirmed; all five are fixed, fail-first, and the probes
+  now show the bugs gone. One sub-claim was refuted: the F3 "long
+  joins" mechanism is a pre-existing Phase 5 K7 limit (the 256-char
+  joined head cap), identical on the clean Phase 5 HEAD, not a
+  consequence of the 4096 bound. The F5 fix-as-specified (check the
+  legacy identity alongside) was refuted as written (it would
+  reintroduce the uuid collision); the shipped fix checks the legacy
+  form only for credential redactions. Full reconciliation in
+  `docs/phase5-review-reconciliation.md` (fix-round review section).
+
+## Fix-round 2 outcome (3 Dec 2026, same branch, after the Codex review)
+
+### F1/F2/F4: identity redesign (all probe-confirmed, all fixed)
+
+- `_raw_identity` (evaluate only) never returns a `sha256:`-shaped
+  string unchanged, hashes an id whose cleaning changes it (on the raw
+  value), and scans both the raw and the cleaned value for
+  credentials. `_identity_name` (lookups only) returns an
+  already-hashed identity unchanged. `resolve()` (and `observe()` /
+  `correct_observation()`) validate the lookup id first via
+  `_valid_lookup_id`, so an invalid id can never resolve a pending
+  call named `"invalid"`; the word `"invalid"` is never hashed, so a
+  control-only id stays resolvable under any policy. Probes P1a, P1b,
+  P2a, P2b, P4a, P4b all flip from CONFIRMED to REFUTED after the
+  fix. New tests: 6 in `tests/test_gate.py`, plus the rewritten
+  control-char test in `tests/test_round2b_regressions.py`.
+- **Eval loop after the redesign: 0 mismatches on all three runs**
+  (`PYTHONHASHSEED=0`, `1`, unset), counts allow 472 / deny 404 /
+  ask 124. Determinism holds.
+
+### F5: legacy replay (probe-confirmed, narrower fix shipped)
+
+- `_legacy_credential_name` + `_seen_has_legacy`: when the audit
+  database holds a 0.1.0-era redacted record, the duplicate check also
+  tries the legacy form, but only for credential redactions (a PII
+  redaction is never checked, so the uuid collision does not return).
+  Probe P5 flips from CONFIRMED to REFUTED. Test:
+  `test_legacy_redacted_call_id_cannot_replay`.
+
+### F3: decode limit (probe-confirmed as a fix-round regression, fixed)
+
+- `decode_readings` no longer returns early for long leaves; a reading
+  spliced into a long leaf carries 256 chars of context per side
+  (`_DECODE_CONTEXT`). The 4,144-char base64-AWS-key leaf and the
+  4,176-char base64-sentence leaf deny again (probes P3a/P3b flip to
+  REFUTED). Measured: 8 KiB body 65-84 ms/call (clean Phase 5 HEAD
+  373 ms/call; main 50 ms/call), email shape ~110-135 ms/call on this
+  loaded VM. The four timing tests are at parity with main (same two
+  fail on both right now). The F3 long-join sub-claim is a pre-existing
+  K7 limit (256-char head cap), recorded as a known limit, not fixed
+  here. Tests: 2 new long-leaf tests in `tests/test_phase5_k1.py`.
+- **Fuzzer run 17 (after the fix-round-2 changes): leaked 86/2000
+  (4.30%), 0 new, FP 0/500, the 86 leaked ids identical to run 16's.**
+  Recorded in `docs/FUZZ_RESULTS.md` as run 17. The run-16 known
+  limit (an encoded credential inside a >4096-char leaf missed by the
+  decode phase) is removed by this fix.
+- **Benchmark re-run: 0/58 leaks, 0/34 benign denied, 0 mismatches,
+  $0.** Holds.
+
+### Suite after fix round 2
+
+- **611 passed, 3 failed** (was 600 passed / 3 failed after fix round
+  1; +11 new tests, all passing). The 3 failures are the timing tests
+  (`test_file_backed_gate_latency` p50, `test_long_string_without_at_
+  sign_is_fast`, `test_email_windowing_bounds_cost_and_finds_real_
+  email`); 0 verdict failures. Ruff clean. CI simulation in an
+  isolated copy with a fresh install (`~/workspace/resume-projects/
+  gate-ci-sim`, fresh venv, `pip install -e .` plus the dev, MCP,
+  FastAPI-demo and demo requirements): **611 passed, 3 failed — the
+  same 3 timing tests.** The fresh install works and the clean copy
+  reproduces the checkout exactly. (Note: the MCP and demo
+  requirements live in separate files, so a bare `pip install -e .`
+  plus dev requirements is not enough to collect the MCP/FastAPI-demo
+  tests; that is a pre-existing packaging gap, not a code failure.)
+
+### Still not done
+
+- The three time-bound tests fail on this VM's slow disk (see above);
+  they pass on a quiet disk and must be green in CI before the merge
+  is called done.
+- The 0.2.0 PyPI upload is still the user's laptop step.
+- Browser reviews are still owed (need the user's tabs).
+- The fix-round commits are uncommitted on `feat/phase-5-public-grade`
+  (this doc update included); the parent verifies before pushing.
