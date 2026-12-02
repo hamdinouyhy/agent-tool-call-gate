@@ -251,4 +251,7 @@ Run the checks in the project environment:
 .venv/bin/ruff check agentgate tests
 ```
 
+API reference: [docs/API.md](docs/API.md). Security policy:
+[SECURITY.md](SECURITY.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
+
 License: MIT (see LICENSE).
