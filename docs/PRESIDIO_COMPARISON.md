@@ -1,4 +1,4 @@
-# Presidio comparison (baseline, 2 December 2026)
+# Presidio comparison (final, 2 December 2026)
 
 Agent Tool-Call Gate detection compared against Microsoft Presidio
 (open source, pip-installable, $0) on one shared synthetic corpus.
@@ -8,12 +8,15 @@ and stays out of the core requirements; its dependencies live in the
 separate `benchmark/requirements-presidio.txt`, installed into its own
 venv.
 
-## Baseline warning
+## Final numbers
 
-These are BASELINE numbers on main `9aea8f6`. Detection-hardening work
-(K7/K1 fixes) runs in parallel on another branch. Final numbers will be
-re-measured after the detection merge. Nothing here describes the
-post-merge gate.
+Re-measured on the merged Phase 5 branch (commit `8c89101`) after
+the K7/K1/K4/K8 detection merge. Detection counts are identical to
+the baseline measured on main `9aea8f6`: the detection work changed
+no Presidio corpus outcome. Latency was re-measured with the final
+numbers (gate median 6.31 ms this run, vs 58.91 ms at baseline under
+much heavier VM load); the per-item medians move with load, so the
+detection counts are the stable finding here.
 
 ## Method
 
@@ -51,7 +54,7 @@ post-merge gate.
 | Secrets detected /15 | 15 | 3 | 15 |
 | PII detected /10 | 8 | 10 | 10 |
 | Benign flagged /10 | 1 | 6 | 6 |
-| Latency median ms | 58.91 | 8.51 | 9.27 |
+| Latency median ms | 6.31 | 8.04 | 7.20 |
 
 ### Secrets (15)
 
@@ -100,13 +103,13 @@ recognizers.
 
 Median per item, single calls. The first Presidio stock call took
 807 ms and one email call took 890 ms (model warm-up and recognizer
-loading, not steady state). Gate median 58.91 ms per `evaluate()` includes a SQLite audit
-write per call and was measured while the VM load average was about 5
-on 1.5 shared CPUs, with parallel workers running pytest. Presidio
-medians (8.51 ms stock, 9.27 ms custom) are in-memory `analyze()` calls
-under the same load. The benchmark's paired latency section in
+loading, not steady state). Gate median 6.31 ms per `evaluate()` includes a SQLite audit
+write per call. Presidio medians (8.04 ms stock, 7.20 ms custom) are in-memory `analyze()` calls.
+At baseline on main `9aea8f6` the gate median was 58.91 ms under much
+heavier VM load (load average about 5, parallel workers running pytest);
+the medians move with load. The benchmark's paired latency section in
 `docs/BENCHMARK_RESULTS.md` is the comparable gate figure, not this
-harness median. Do not quote 58.91 ms as the gate's normal cost.
+harness median. Do not quote 6.31 ms as the gate's normal cost.
 
 ## What this comparison does and does not show
 
