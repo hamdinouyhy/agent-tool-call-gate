@@ -311,6 +311,10 @@ the tests and do NOT merge the branch until a run demonstrates a block.
 - The llm-demo branch is not merged and its two failing tests are not
   adjusted.
 - Nothing was pushed, and no PyPI upload was made. The review branch
-  `feat/phase-4-review` holds 11 commits on top of `77002ed`; the
+  `feat/phase-4-review` holds 14 commits on top of `77002ed`; the
   worktree stays in place at
-  `~/workspace/resume-projects/agent-tool-call-gate-review`.
+  `~/workspace/resume-projects/agent-tool-call-gate-review`. The
+  review working files (probe scripts, Codex prompt + raw output,
+  Gemini raw attempts, browser brief + packet) live under the
+  worktree's `hidden_files/`, which is gitignored and untracked by
+  design.
