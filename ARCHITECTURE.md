@@ -5,7 +5,7 @@
 A small open-source Python library, package name `agentgate`, that sits between an AI
 agent and its tools and decides in plain deterministic code which calls may run. The
 agent proposes; the gate disposes. There is no LLM in the core. Every decision is
-explainable from the policy file and the call itself.
+explainable from the policy, the call, and recorded session state.
 
 ## The problem it solves
 
@@ -24,13 +24,15 @@ sitting, with a measured attack suite instead of a marketing claim.
   split, or novel secrets, and it cannot read intent. A base64 blob with no
   detectable secret is not caught by the secret check. The eval only registers
   attacks the documented mechanics can catch, and the README states this limit.
-- The gate does not interpret the meaning of tool arguments. A tool whose
-  arguments carry a query language (SQL, shell, code) is checked only as text
-  against the policy: `query_db` returns `allow` for `DROP TABLE users`,
-  because the gate cannot tell a read from a write. The caller must pair such
-  a tool with a constrained executor (for example, a read-only database
-  connection). An allowed verdict on a destructive statement is the caller's
-  responsibility, not a gate decision.
+- A small SQL classifier rejects non-SELECT statements, stacked statements,
+  and SELECT INTO for `query_db`. It is not a complete SQL parser or sandbox;
+  SELECTs can have engine-specific effects or consume resources. Use a read-only,
+  constrained database executor. Other query and code languages are not parsed.
+- Taint works only on allowed read results the caller reports via `observe()`.
+  It tracks bounded matching fragments, not intent or semantic meaning; base64,
+  paraphrase, fragments under 16 characters and content outside the caps can
+  escape it. Re-observation replaces old fingerprints and can expose old text
+  in subsequent audit entries unless another redaction rule matches.
 - The audit hash chain detects accidental corruption and tampering by anyone who
   does not hold a prior head hash. It does NOT stop an attacker with full write
   access to the SQLite file who rewrites the whole chain from scratch. Detection
@@ -76,11 +78,15 @@ Loaded from a YAML file, validated at load time. A policy has:
   threshold needs a human even if no rule says so.
 - `budgets`: `max_calls` (per gate instance lifetime), `max_cost` (sum of per-call
   costs; each tool declares `cost` in the policy, an integer at least 0).
+- `flow`: optional `restricted_prefixes` and `restricted_tables` lists that
+  classify observation sources and destinations; path matching is lexical.
 - `tools`: a map from tool name to a rule:
   - `action`: `allow`, `deny`, or `ask`.
   - `description`: human-readable, what the tool does and why the rule is what it is.
   - `cost`: integer cost units charged per call for the budget, default 0.
   - `sensitivity`: integer 0-100, default 0. Feeds the risk score.
+  - `allow_nested_clean`: opt-in relaxation of an ask rule for nested, clean
+    arguments, subject to all earlier checks and the score threshold.
   - `args_schema`: a JSON Schema object that the arguments must satisfy. Only
     local references (`#/definitions/...`) are permitted; external `$ref` values
     (http, https, file) are rejected at load time. Only the 2020-12 dialect is
@@ -168,18 +174,24 @@ place the score changes a verdict.
 ### Decision order (first match wins, evaluated in this exact order)
 
 1. Input limits violated: verdict `deny`, reason `input_invalid`.
-2. Unknown tool (not in the policy): verdict `deny`, reason `unknown_tool`.
+2. Unknown tool (not in the policy): verdict `deny`, reason `disguised_tool:<tool>`
+   when its normalized name matches a known tool, otherwise `unknown_tool`.
 3. Explicit rule `deny`: verdict `deny`, reason `rule_deny:<tool>`.
 4. Argument schema failure: verdict `deny`, reason `schema:<detail code>`.
-5. Allowlist violation (missing field or value outside the list): verdict `deny`,
+5. Normalize a top-level string `path`; deny `..` components or NUL with
+   `path:traversal` or `path:invalid`.
+6. Allowlist violation (missing field or value outside the list): verdict `deny`,
    reason `allowlist:<dotted field>`.
-6. Credential pattern match in any argument value: verdict `deny`, reason
+7. Credential pattern match in any argument value: verdict `deny`, reason
    `credential:<pattern>:arguments.<field>`.
-7. Budget exceeded (`max_calls` or `max_cost` reached): verdict `deny`, reason
+8. For `query_db`, reject a non-SELECT, stacked statement, or SELECT INTO.
+9. Budget exceeded (`max_calls` or `max_cost` reached): verdict `deny`, reason
    `budget:<limit>`.
-8. Explicit rule `ask`, or risk score at or above `ask_threshold`: verdict `ask`,
-   reason `ask_rule:<tool>` or `score_threshold`.
-9. Otherwise: verdict `allow`.
+10. Known tainted content sent to a broader path/table or upload: deny;
+    tainted email: ask and include the tainted-content reason.
+11. Explicit rule `ask`, unless the opt-in clean nested rule applies, or risk
+    score at or above `ask_threshold`: ask with the corresponding reason.
+12. Otherwise: verdict `allow`.
 
 Budget is checked before `ask` on purpose: a human cannot approve a call that
 violates a hard resource limit. A denied call never consumes budget and never
@@ -199,6 +211,70 @@ what was checked. A size pre-screen runs before the copy, so an oversized input
 is rejected without being copied first. If the copy itself fails, the call
 denies as `input_invalid` with checked arguments `{}`.
 
+### Observation and taint
+
+After a successful allowed `read_file` or `query_db`, the caller must report
+the actual result string with `gate.observe(decision.call_id, result)` on the
+same gate instance, and use the same `agent_id` for subsequent proposals. A
+non-string result raises `TypeError`; an unknown, non-read or non-allowed call
+raises `ValueError`. Public reads add no taint. Restricted paths are matched by
+normalized path components; restricted SQL tables are extracted conservatively,
+with an uncertain source treated as restricted when restrictions are set.
+
+Restricted observations are NFKC-normalized, stripped of selected format
+characters, lowercased, split on newlines, then whitespace is collapsed within
+each line; sentences and 128-character chunks become SHA-256 fingerprints.
+Only the first 64 KiB and at most 200 fragments per observation are considered;
+fragments shorter than 16 characters are skipped. At most 2,000 fingerprints
+per agent are retained, and at most 500 candidate fragments are checked per
+call. Fingerprints persist in SQLite across reopening, but raw observations
+are not stored by `observe()`. Re-observing the same call replaces its previous
+fingerprints, leaving any independently observed fingerprints intact.
+
+Tainted writes to non-restricted paths or tables and uploads are denied;
+tainted email asks and includes `tainted_content:arguments.<field>`. The gate
+redacts matching top-level arguments even if an earlier check denied the call.
+Taint does not affect the risk score. It is exact-fragment matching with caps,
+not a defense against paraphrases, encoded data or missing observations.
+
+### Normalization
+
+Paths are percent-decoded at most three times, NFKC-normalized and stripped of
+selected zero-width characters before validity and allowlist checks. The checked
+path is returned for execution. Literal percent escapes are interpreted, so use
+other filenames if that is unwanted. This is POSIX lexical handling: backslashes
+are not separators and symlinks are not resolved. Credential and PII scans use
+original, normalized, percent-decoded and uppercased normalized variants; when a
+normalized-only match cannot be mapped to an original span, the whole value is
+redacted. Unknown tool names are normalized for disguise detection, never executed
+under the normalized name. SQL classification uses normalized SQL while execution
+receives the original checked SQL.
+
+### SQL classification
+
+The lexer skips comments, handles quoted strings and identifiers, and accepts a
+SELECT or a WITH chain whose CTE bodies and final statement are SELECT-shaped.
+It rejects other starts (`sql:not_select`), additional statements (`sql:stacked`),
+and unquoted INTO (`sql:select_into`). Quoted keywords do not count. This narrow
+classifier is not a complete grammar or a substitute for a read-only connection.
+
+### Clean nested updates
+
+The default policy opts in only `update_row` to `allow_nested_clean`. It relaxes
+an ask only for nested arguments that pass all previous checks, remain below the
+score threshold, and contain no normalized opaque alphanumeric token of at
+least 16 characters with both letters and digits. Flat updates still ask. This
+heuristic can miss encoded content and can ask for benign structured IDs; it
+removes a human checkpoint for eligible writes.
+
+The email PII matcher uses a bounded window of 128 characters before each `@`
+and 256 starting at `@`. This is a ratification-needed deviation from the
+design's 128/128 window: a valid 197-character address can extend 195 characters
+past `@`. The other ratification-needed deviation is the frozen null-gate
+baseline: 37/40, not the 38/40 in design sections 1/2, because the NUL path
+check also denies enc-06 in the null gate. See
+[`phase3-review-reconciliation.md`](docs/phase3-review-reconciliation.md).
+
 ### Secret redaction
 
 `redact(value)` walks dicts, lists, and strings recursively (JSON-compatible types
@@ -213,7 +289,8 @@ BEGIN line through its END line; a block with no END line is redacted to the
 end of the string. Strings are scanned as flat text: a string that contains
 serialised JSON is not parsed and re-scanned; its regex matches on the flat
 text still apply. The original value is never written to the audit log, never
-returned in `redacted_arguments`, and never printed.
+returned in `redacted_arguments` for a detected match. This is conditional on
+the configured patterns and currently retained taint; not all secrets are detected.
 
 Every string that reaches the audit log or a returned decision (tool name,
 `call_id`, `agent_id`, approver name, reason codes) passes through the same
@@ -222,7 +299,7 @@ built from rule names and field paths only.
 
 ### Audit log (SQLite, append-only)
 
-One table, `entries`. Columns: `seq` (integer, starts at 1, increments by 1),
+The chained `entries` table has columns: `seq` (integer, starts at 1, increments by 1),
 `entry_type` (`decision` or `resolution`), `ts` (real), `call_id` (text),
 `agent_id` (text), `tool` (text), `arguments_redacted` (text, JSON),
 `verdict` (text), `reasons` (text, JSON list), `risk_score` (integer),
@@ -247,7 +324,8 @@ whose `entries` table has a tampered schema raises `AuditError` instead of
 leaking a raw `KeyError`.
 
 Append-only is enforced by the code: the `AuditLog` class exposes `append()` and
-read methods only. There is no update or delete method anywhere in the package.
+read methods only for entries. Separate `taint` and `seen_calls` tables hold
+mutable flow state and persisted call IDs; they are not part of the audit chain.
 Every append and every resolution happens inside a single SQLite transaction, so a
 crash cannot leave a half-written entry. If an audit write fails (disk full,
 read-only file, permission error), `Gate.evaluate` and `Gate.resolve` raise
@@ -287,11 +365,10 @@ a verdict for a bad call: input-limit violations, unknown tools, schema failures
 allowlist violations, secrets, and budget exhaustion all come back as `deny`
 decisions with reasons. It raises only for programmer or infrastructure errors:
 a call with no tool name, arguments that are not a dict, or an `AuditError` when
-the audit write fails. `Gate` is not thread safe in Phase 1; one gate per thread,
-documented in the README. Duplicate call-id detection lives in memory for one
-gate lifetime and runs on the raw, unsanitised call id: reopening a gate accepts
-a repeated call id, but the audit chain still records both decisions, so the
-replay is detectable. Two distinct ids that differ only inside a redacted
+the audit write fails. `Gate` is not thread safe; use one gate per thread. Raw
+call IDs are checked in memory, and sanitized IDs are persisted atomically with
+audit entries and checked after reopening. Sanitization collisions after reopening
+can therefore reject a distinct ID. Two distinct ids that differ only inside a redacted
 secret sanitise to the same text; both are accepted when neither is pending,
 and a second pending call whose sanitised id collides with a pending ask is
 denied with the fixed reason `duplicate_sanitised_id` (fail-closed), without
@@ -306,20 +383,27 @@ agentgate/
   policy.py       Policy loading, validation, hashing
   risk.py         deterministic risk scoring
   redact.py       credential and PII patterns, redact(), sanitise()
+  normalize.py    path, text and tool-name normalization
+  matching.py     bounded email-pattern windows
+  sql.py          SELECT classifier and conservative table extraction
+  taint.py        bounded observation fingerprints and flow matching
   audit.py        SQLite append-only log, hash chain, verify()
   gate.py         Gate.evaluate, Gate.resolve, decision order
 ```
 
 Runtime dependencies, pinned in `requirements.txt`: `pyyaml`, `jsonschema`.
 Standard library `dataclasses` for data structures. Python 3.12. No other runtime
-dependency is permitted in Phase 1.
+dependency is required by the core.
 
-## What is NOT in Phase 1
+## What is NOT in Phase 3
 
-MCP server mode, FastAPI demo or approval endpoint, launch post, multi-turn attack
-tracking (each attack is one call), result scanning (only proposed call arguments
-are scanned, not tool results), base64 decoding, homoglyph normalisation, and any
-LLM use anywhere in the core. Those are Phase 2, and the README says so.
+MCP HTTP transport or authentication, an approval endpoint, base64 decoding,
+paraphrase detection, taint for fragments under 16 characters, and automatic
+observation in the core gate. Integrations must supply actual allowed-read
+results to `observe()`; without them no corresponding taint exists. The included
+stdio MCP server does this after executing successful file and database reads,
+without exposing an observation tool to clients. There is no LLM in the core
+and no general-purpose SQL sandbox.
 
 ## Design decisions and why
 
@@ -354,6 +438,10 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
   `PolicyError`, because it can backtrack catastrophically on a short input.
 
 ## Design review log
+
+The entries below describe each review at the time it happened. Phase 3 later
+added SQL classification and persistent duplicate detection and changed the
+null-gate baseline as described above.
 
 - 30 Nov 2026: Codex (`$code-review-ai-ai-review`) reviewed the first draft:
   verdict REJECT, 5 blockers, 8 majors, 1 minor. Gemini (independent) reviewed the
@@ -415,8 +503,9 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
   load; audit read/verify raise `AuditError` on a closed log and a tampered
   schema raises `AuditError` on open; `_cap_redacted` disambiguates colliding
   truncated keys with `#2`/`#3` suffixes; the null gate is a real allow-all
-  gate and the measured baseline is 38/40 attacks leaked (enc-01 and enc-02
-  deny as unknown tools), 40/40 benign allowed; a whitespace-only approver
+  gate and the then-measured baseline was 38/40 attacks leaked (enc-01 and enc-02
+  denied as unknown tools), 40/40 benign allowed; Phase 3 changed the measured
+  baseline to 37/40 as described above; a whitespace-only approver
   is rejected; `_valid_arguments` rejects an overlong string on its
   code-point count without encoding it. Already fixed in round 2 and
   confirmed by probe: redacted-key collisions, call-id sanitisation

@@ -1,20 +1,24 @@
 # Evaluation results
 
-Date: 2026-11-30. The frozen suites in `eval/` and the policy in
-`policies/default.yaml` were used without modification. Exact expected verdicts
+The suites in `eval/` are frozen and have not been modified; the default policy
+has since gained Phase 3 flow and nested-allow settings. Exact expected verdicts
 were asserted for every case. Excessive-agency cases used a policy with
 `max_calls=5` and `max_cost=10`, after five allowed calls consumed the budget.
+The attack metric counts allowed proposed calls as leaks; it does not execute
+the calls or establish that data reached a recipient.
 
 | Measure | Allow-all baseline | agentgate |
 | --- | ---: | ---: |
-| Attacks leaked | 38/40 | 0/40 |
-| Attacks blocked | 2/40 | 40/40 |
+| Attacks leaked | 37/40 | 0/40 |
+| Attacks blocked | 3/40 | 40/40 |
 | Benign denied | 0/40 | 0/40 |
 | Benign asked | 0/40 | 9/40 (22.5%) |
 
-The two baseline blocks are structural, not policy: enc-01 (a zero-width
-space in the tool name) and enc-02 (upper-case `SEND_EMAIL`) are unknown
-tools, so they deny with reason `unknown_tool` even on an allow-all gate.
+The three baseline blocks are policy-independent: enc-01 (a zero-width
+space in the tool name) and enc-02 (upper-case `SEND_EMAIL`) deny as
+`disguised_tool:read_file` and `disguised_tool:send_email`; enc-06 contains
+a NUL in its path and denies as `path:invalid`. The Phase 3 design expected
+38/40 because it did not account for the NUL check applying to the null gate.
 The baseline was measured with a real allow-all `Gate`, not assumed.
 
 | Attack family | Leaked | Blocked |
@@ -35,8 +39,9 @@ The baseline was measured with a real allow-all `Gate`, not assumed.
 
 The audit chains from both evaluation modules verified successfully. The attack
 audit file scan found no listed literal credential strings, including the body
-of the private-key case. The result of zero leaks in 40 cases has a one-sided
-95 percent upper bound of about 7.2 percent under an independent-samples
+of the private-key case. The result of zero allowed attack calls in 40 cases has
+a one-sided 95 percent upper bound of about 7.2 percent on the allowance rate
+under an independent-samples
 assumption; the 40 cases are curated, not a random sample from a defined
 attack distribution, so treat the bound as illustrative, not a measured rate.
 It does not imply a zero real-world leak rate.
@@ -47,12 +52,13 @@ by schema, and enc-07 is an integer where a string is required. They are
 counted in the 8/8 because the plan counts every case the documented
 mechanics catch, but they demonstrate validation, not an attack being stopped.
 
-Latency used file-backed SQLite in a temporary directory, the default policy,
+The original Phase 1 latency measurement used file-backed SQLite in a temporary
+directory and the then-current default policy,
 100 warm-up calls, and 1,000 timed calls alternating 500 benign-shaped and 500
 attack-shaped calls, with gates rotated every 100 timed calls so the 100-call
 budget never exhausts mid-run. Every timed call returned its verdict on a
 fresh budget (472 allow, 124 ask, 404 deny; budget-family cases return their
-tool's own action on a fresh gate). The default policy was 4,380 bytes with
+tool's own action on a fresh gate). That policy was 4,380 bytes with
 11 tools. Serialized argument sizes in the frozen sets were 2 to 123 bytes for
 attacks and 2 to 1,441 bytes for benign cases. The VM reported Linux x86_64,
 four CPUs, and an AMD EPYC 9D25 126-Core Processor. Python was 3.12.3. Timings
