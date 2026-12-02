@@ -91,10 +91,50 @@ it without changing that commit. If Git metadata is unavailable, the runner
 records `git_commit: null` and `git_dirty: false` rather than guessing a hash;
 in that case the false dirty flag does not establish that the tree is clean.
 
+## Phase 4 taint-hardening benchmark results
+
+Two runs of `.venv/bin/python benchmark/run_benchmark.py` on 2 December 2026
+at commit `275b294` (after the shingle-threshold and retention amendments)
+had identical verdict counts and **zero expected-verdict mismatches**. The
+records are the last two runs in [`benchmark/results.json`](../benchmark/results.json).
+Run 1 ran on a clean tree; run 2 ran dirty only because run 1 appended its
+own record to `results.json`. Verdicts are unchanged from Phase 3: gate
+leaks 0/52, gate-off 34/52, blocklist 42/52, benign denied 0/34, benign
+asked 11/34, attack cases asked 7/52, clean nested tasks allowed 4/4, and
+the per-family leak counts are identical to the Phase 3 table above in both
+arms and both runs. The taint hardening (word shingles, floor 8, audited
+corrections) changed no benchmark verdict.
+
+| Measure | Run 1 p50 / p95 | Run 2 p50 / p95 |
+| --- | ---: | ---: |
+| Read gate absolute (ms) | 0.5510 / 0.8872 | 0.5602 / 0.9258 |
+| Read direct absolute (ms) | 0.0237 / 0.0932 | 0.0238 / 0.0847 |
+| Read paired difference (ms) | 0.5313 / 0.8265 | 0.5239 / 0.9218 |
+| Read paired difference (%) | 2058.1 / 14447.1 | 3115.3 / 17946.8 |
+| Tainted-write gate absolute (ms) | 0.5840 / 0.7134 | 0.7709 / 2.6246 |
+| Direct write absolute (ms) | 0.0333 / 0.0486 | 0.0392 / 0.1017 |
+| Write paired difference (ms) | 0.5552 / 0.6848 | 0.7215 / 2.5629 |
+| Write paired difference (%) | 1649.7 / 3598.9 | 1972.7 / 7984.7 |
+
+Both runs cost **$0**. Read and tainted-write p50 stayed sub-millisecond in
+both runs (read overhead p50 0.5313 / 0.5239 ms; write overhead p50 0.5552 /
+0.7215 ms), so the new fingerprinting meets the sub-millisecond p50 target.
+The run-2 write p95 (2.5629 ms overhead) is a noisy tail on this VM; the
+target is p50-only, as in Phase 3. An earlier single-sample floor-experiment
+measurement showed a tainted-write gate p50 of 1.1866 ms at floor 8; the
+two benchmark runs above (0.5840 / 0.7709 ms gate absolute) and the
+post-amendment floor-experiment re-run (write gate p50 0.6063–0.9336 ms
+across floors) did not reproduce it, so it is treated as VM noise, not as
+the floor's cost. The interpretation paragraph at the top of this document
+still applies: these are permitted goal calls under the case assumptions,
+not observed live leaks.
+
 ## Coverage limits
 
-- Fingerprints require callers to report observations and do not detect
-  paraphrases, short fragments, base64 or all possible transformations.
+- Fingerprints require callers to report observations. Word shingles catch
+  rewording that preserves at least two distinct four-content-word runs;
+  a fully reworded passage, base64, and fragments under 8 characters are
+  still not detected. The floor is now 8 characters (Phase 4 experiment).
 - Nested-allow is heuristic and removes a human checkpoint for eligible writes;
   the cases do not prove that all encoded or split secrets are recognized.
 - These curated examples and assumed permissions are not representative live

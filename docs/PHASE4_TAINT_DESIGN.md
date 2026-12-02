@@ -264,6 +264,13 @@ four floors; their results do not establish false-positive rates for other
 short phrases. Lowering the floor catches shorter verbatim fragments but can
 also make shared short phrases match.
 
+Post-amendment re-run (after A1–A3, same script): verdicts identical at
+every floor (denied 0/34, asked 11/34, leaks 0/52), same stored-row
+counts (10 fragments, 25 shingles across 20 observations), read gate p50
+0.4506–0.7080 ms and tainted-write gate p50 0.6063–0.9336 ms across floors,
+all sub-millisecond. The earlier 1.1866 ms write sample at floor 8 did not
+reproduce and is treated as VM noise.
+
 The final fingerprint scheme keeps sentence fragments and adds SHA-256 hashes
 of four consecutive content words within a sentence, with the fixed stopword
 list and bounded storage and matching described above. It still misses a fully
