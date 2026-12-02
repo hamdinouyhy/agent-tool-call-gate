@@ -588,7 +588,9 @@ def test_observation_fragment_caps_and_oldest_eviction(tmp_path):
 
 def test_observation_size_cap_and_short_fragment_limit(tmp_path):
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
-    observe(gate, text=(" " * 65536) + SECRET)
+    # Phase 5 K4/K8: the observation bound is 256 KiB, so the secret must
+    # start past it to stay unstored.
+    observe(gate, text=(" " * 262144) + SECRET)
     allowed = gate.evaluate(
         tool="write_file",
         arguments={"path": "/tmp/notes.txt", "content": SECRET},

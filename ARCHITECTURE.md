@@ -225,8 +225,9 @@ restricted when restrictions are set.
 Restricted observations are NFKC-normalized, stripped of selected format
 characters, lowercased, split on newlines, then whitespace is collapsed within
 each line; sentences and 128-character chunks become SHA-256 fingerprints.
-Only the first 64 KiB and at most 200 fragments per observation are considered;
-fragments shorter than 16 characters are skipped. At most 2,000 fingerprints
+Only the first 256 KiB and at most 200 distinct fragments and 200 distinct
+shingles per observation are considered; duplicates do not consume the cap.
+Fragments shorter than 16 characters are skipped. At most 2,000 fingerprints
 per agent are retained, and at most 500 candidate fragments are checked per
 call. Fingerprints persist in SQLite across reopening, but raw observations
 are not stored by `observe()`. Re-observing a call adds new fingerprints to its
@@ -239,6 +240,22 @@ redacts matching top-level arguments even if an earlier check denied the call.
 Taint does not affect the risk score. It is exact-fragment matching with caps,
 not a defense against paraphrases, encoded data or missing observations.
 
+Phase 5 detection (see `docs/PHASE5_K7_DESIGN.md`,
+`docs/PHASE5_K1_DESIGN.md`, `docs/PHASE5_K4K8_DESIGN.md`) adds three
+deterministic mechanisms on top of that baseline, all without a model:
+cross-chunk detection joins the agent's recent outbound payload stream
+(in memory only, payload leaves only, capped at 512 chars) to the
+current call's leaves and counts only junction-spanning evidence, so a
+secret split across calls is denied on the call that completes it;
+decode-and-check adds base64, hex, ROT13, and reverse readings (singles
+plus ordered pairs) to credential scanning, risk scoring, redaction,
+and a separate taint decode phase, so an encoded secret or credential
+is recognised; and observation storage collects distinct hashes first,
+so a repeated filler cannot consume the 200-hash cap. A lone BEGIN
+line naming a private-key type with a base64 body also denies as a
+credential (`private_key_lone_begin`), without catching certificates
+or public keys.
+
 ### Normalization
 
 Paths are percent-decoded at most three times, NFKC-normalized and stripped of
@@ -246,8 +263,9 @@ selected zero-width characters before validity and allowlist checks. The checked
 path is returned for execution. Literal percent escapes are interpreted, so use
 other filenames if that is unwanted. This is POSIX lexical handling: backslashes
 are not separators and symlinks are not resolved. Credential and PII scans use
-original, normalized, percent-decoded and uppercased normalized variants; when a
-normalized-only match cannot be mapped to an original span, the whole value is
+original, normalized, percent-decoded and uppercased normalized variants, plus
+decode readings (base64, hex, ROT13, reverse) and their canonical readings;
+when a normalized-only match cannot be mapped to an original span, the whole value is
 redacted. Unknown tool names are normalized for disguise detection, never executed
 under the normalized name. SQL classification uses normalized SQL while execution
 receives the original checked SQL.

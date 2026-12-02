@@ -56,10 +56,18 @@ Why the cap tests still pass: the tests pin
 `count == min((batch + 1) * 200, 2000)` with batches of 205 DISTINCT
 lines. Distinct input yields the same 200 under dedup as under the
 current first-200 rule, so the counts are unchanged. The per-agent
-eviction is also unchanged: each observation still contributes at
-most 200 fragments and 200 shingles, so the 2000-row eviction
-(`audit.replace_taint`) behaves exactly as before; a bigger window
-only changes WHICH 200 are stored, not how many.
+eviction is NOT exactly unchanged, and the difference is measured:
+the old first-200-yielded list held duplicates, so a repetitive batch
+stored only 151 distinct shingles (49 duplicates of the
+"confidential batch 00 item" window); dedup stores 200 distinct, so
+the 2000-row per-agent cap fills faster (10 repetitive observations
+instead of about 13). A correction on a nearly-full agent is therefore
+truncated more aggressively (5 shingles added instead of 200 in the
+pinned correction test, which is updated to the new capacity state).
+That is the price of storing the secret's hashes at all: the old code
+wasted the budget on duplicates that were never stored. The core
+property, truncation without evicting another call's taint, still
+holds, and the fuzzer's FP count is the check that benign stays clean.
 
 ## Measured effect (probe, not yet the gate)
 

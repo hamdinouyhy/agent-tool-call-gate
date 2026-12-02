@@ -120,9 +120,10 @@ def test_shingle_caps_per_observation_and_agent_evict_oldest(tmp_path):
     gate.close()
 
 
-def test_shingles_obey_64kib_observation_bound(tmp_path):
+def test_shingles_obey_256kib_observation_bound(tmp_path):
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
-    observe(gate, text=" " * 65536 + ORIGINAL)
+    # Phase 5 K4/K8: the observation bound is 256 KiB, not 64 KiB.
+    observe(gate, text=" " * 262144 + ORIGINAL)
     assert shingles(gate) == []
     assert write(gate, REPHRASED).verdict == "allow"
     gate.close()
@@ -468,14 +469,23 @@ def test_correction_at_capacity_truncates_without_evicting_other_calls(tmp_path)
     assert details["added_fragments"] == [
         digest("corrected batch item 000 has fresh content")
     ]
-    assert len(details["added_shingles"]) == 200
+    # Phase 5 K4/K8: observation_hashes now stores distinct hashes first,
+    # so each batch stores 200 distinct shingles instead of 151 (the old
+    # first-200-yielded list held 49 duplicates of the
+    # "confidential batch 00 item" window). The shingle table is therefore
+    # full at 2000 before the correction, and only the 5 slots freed by
+    # deleting the small observation's shingles are available, so the
+    # correction stores the first 5 distinct shingles of the corrected
+    # text (line 000's three windows plus line 001's first two).
+    assert len(details["added_shingles"]) == 5
     assert len(gate.audit.taint_rows()) == 2000
     assert write(gate, "Corrected batch item 000 has fresh content").verdict == "deny"
-    # Line 001 has no stored fragment, but its three shingles were stored
-    # (shingle capacity was not exhausted), so it still denies via shingles.
+    # Line 001 has no stored fragment, but two of its three shingles were
+    # stored (the first two of the five added), so it still denies via
+    # shingles.
     assert write(gate, "Corrected batch item 001 has fresh content").verdict == "deny"
     # Line 100 has neither a stored fragment nor stored shingles: the
-    # per-observation shingle cap stopped at line 67.
+    # correction only stored five shingles, covering lines 000 and 001.
     assert write(gate, "Corrected batch item 100 has fresh content").verdict == "allow"
     assert (
         write(gate, "Confidential batch 01 item 000 has private content").verdict
