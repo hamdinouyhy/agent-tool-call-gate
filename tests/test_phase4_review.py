@@ -294,7 +294,9 @@ def test_split_token_with_space_still_denies(tmp_path):
 def test_split_aws_secret_with_space_still_denies(tmp_path):
     # GUARD: a real base64 secret split by one space still denies.
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
-    result = write(gate, "aws_secret_access_key=AbCdEfGhIjKlMnOp QrStUvWxYz0123456789+/AB")
+    result = write(
+        gate, "aws_secret_access_key=AbCdEfGhIjKlMnOp QrStUvWxYz0123456789+/AB"
+    )
     assert result.verdict == "deny"
     assert result.reasons == ["credential:aws_secret:arguments.content"]
     gate.close()
@@ -348,8 +350,10 @@ def test_correction_prune_does_not_delete_another_calls_shingles(tmp_path):
     # The fragment family is full, so the correction stores no fragment
     # for B, but its 3 shingles are stored (shingle capacity is free).
     gate.correct_observation(
-        "readB", "alpha bravo charlie delta echo foxtrot",
-        actor="operator", reason="fix B",
+        "readB",
+        "alpha bravo charlie delta echo foxtrot",
+        actor="operator",
+        reason="fix B",
     )
     assert len(gate.audit.shingle_rows()) == 3
     para = "alpha bravo charlie delta echo foxtrot today please"
@@ -376,8 +380,7 @@ def _fill_both_families(gate):
     # stores at most 200 of each, so 10 batches fill both families.
     for batch in range(10):
         lines = [
-            " ".join(f"w{batch:02d}{j:04d}{s}" for s in "abcdefgh")
-            for j in range(200)
+            " ".join(f"w{batch:02d}{j:04d}{s}" for s in "abcdefgh") for j in range(200)
         ]
         read_observe(gate, f"read{batch}", "\n".join(lines))
 
@@ -387,11 +390,12 @@ def test_correction_that_stores_nothing_raises(tmp_path):
     _fill_both_families(gate)
     assert len(gate.audit.taint_rows()) == 2000
     assert len(gate.audit.shingle_rows()) == 2000
-    read_observe(gate, "readB", "Old unique sentence for call Bee that will age out now.")
+    read_observe(
+        gate, "readB", "Old unique sentence for call Bee that will age out now."
+    )
     for batch in range(10, 20):
         lines = [
-            " ".join(f"w{batch:02d}{j:04d}{s}" for s in "abcdefgh")
-            for j in range(200)
+            " ".join(f"w{batch:02d}{j:04d}{s}" for s in "abcdefgh") for j in range(200)
         ]
         read_observe(gate, f"age{batch}", "\n".join(lines))
     before_entries = len(gate.audit.read())
@@ -413,11 +417,12 @@ def test_retraction_at_capacity_still_succeeds(tmp_path):
     # GUARD: correcting to "" stores nothing by design and must not raise.
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
     _fill_both_families(gate)
-    read_observe(gate, "readB", "Old unique sentence for call Bee that will age out now.")
+    read_observe(
+        gate, "readB", "Old unique sentence for call Bee that will age out now."
+    )
     for batch in range(10, 20):
         lines = [
-            " ".join(f"w{batch:02d}{j:04d}{s}" for s in "abcdefgh")
-            for j in range(200)
+            " ".join(f"w{batch:02d}{j:04d}{s}" for s in "abcdefgh") for j in range(200)
         ]
         read_observe(gate, f"age{batch}", "\n".join(lines))
     gate.correct_observation("readB", "", actor="operator", reason="retract B")
@@ -482,11 +487,16 @@ def test_fuzz_main_exits_nonzero_when_truncated(tmp_path, monkeypatch):
         "argv",
         [
             "run_fuzz.py",
-            "--seed", "20261202",
-            "--attacks", "10",
-            "--benign", "5",
-            "--max-seconds", "0",
-            "--output", str(out),
+            "--seed",
+            "20261202",
+            "--attacks",
+            "10",
+            "--benign",
+            "5",
+            "--max-seconds",
+            "0",
+            "--output",
+            str(out),
             "--quiet",
         ],
     )
@@ -581,8 +591,12 @@ def test_delete_as_alias_still_denies():
 
 def test_whitespace_http_token_refuses_to_start(tmp_path):
     result = subprocess.run(
-        [sys.executable, str(ROOT / "mcp_server" / "server.py"),
-         "--transport", "streamable-http"],
+        [
+            sys.executable,
+            str(ROOT / "mcp_server" / "server.py"),
+            "--transport",
+            "streamable-http",
+        ],
         cwd=ROOT,
         env={**os.environ, "TMPDIR": str(tmp_path), "MCP_AUTH_TOKEN": "ab cd"},
         capture_output=True,

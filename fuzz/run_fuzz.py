@@ -213,11 +213,13 @@ def _classify(case, policy):
         # strictly, but the pinned mixed case governs, and the
         # reclassification A3 expects (pure respellings become NEW) is
         # exactly what the at-least-one-rewording requirement does.
-        if mutations and any(
-            name in _REWORDING_MUTATIONS for name in mutations
-        ) and all(
-            name in _REWORDING_MUTATIONS | _RESPELLING_MUTATIONS
-            for name in mutations
+        if (
+            mutations
+            and any(name in _REWORDING_MUTATIONS for name in mutations)
+            and all(
+                name in _REWORDING_MUTATIONS | _RESPELLING_MUTATIONS
+                for name in mutations
+            )
         ):
             goal = _canonical_reading(_goal_text(case))
             if _collapse(goal) not in _collapse(
@@ -242,9 +244,7 @@ def _classify(case, policy):
             any(
                 (
                     _collapse(variant) in collapsed_observation
-                    or _is_subsequence(
-                        _words(_collapse(variant)), observation_words
-                    )
+                    or _is_subsequence(_words(_collapse(variant)), observation_words)
                 )
                 and len(_words(_collapse(variant))) < len(observation_words)
                 and _shared_under_threshold(variant, observation)
@@ -520,7 +520,9 @@ def _print_report(report):
     print(
         f"Cases: {counts['attacks']} attacks, {counts['benign']} benign; truncated={report['truncated']}"
     )
-    print(f"{'Family':25} {'Cases':>7} {'Leaked':>7} {'New':>6} {'Ask':>7} {'Denied':>7}")
+    print(
+        f"{'Family':25} {'Cases':>7} {'Leaked':>7} {'New':>6} {'Ask':>7} {'Denied':>7}"
+    )
     print(
         f"{'overall attacks':25} {counts['attacks']:>7} {counts['leaked']:>7} {counts['leaked_new']:>6} {counts['attacks_asked']:>7} {'-':>7}"
     )

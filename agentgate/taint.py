@@ -256,9 +256,7 @@ def _leaf_variants(leaf: str) -> list[str]:
             add(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
             add_despaced(_strip_punct(_LINE_BOUNDARY.sub("", base)))
             add_despaced(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
-        if any(char in base for char in ".,;") and any(
-            char.isspace() for char in base
-        ):
+        if any(char in base for char in ".,;") and any(char.isspace() for char in base):
             # Strip-punct only for multi-word leaves. On a single token
             # it invents a match: "www.example.com" would read as the
             # observed "wwwexamplecom". Single-token punctuation evasion
@@ -385,9 +383,7 @@ class TaintStore:
         # Hashes are pulled round-robin across the triples, so junk-first
         # leaves cannot starve a later tainted leaf out of the budget.
         if known:
-            streams = [
-                (key, fingerprints(variant, 10**9)) for key, variant in triples
-            ]
+            streams = [(key, fingerprints(variant, 10**9)) for key, variant in triples]
             items, frag_exhausted, spent = _round_robin(streams, remaining)
             exhausted = exhausted or frag_exhausted
             remaining -= spent

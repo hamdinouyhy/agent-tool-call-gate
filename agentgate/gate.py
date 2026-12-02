@@ -614,15 +614,11 @@ class Gate:
             and not taint_checked
             and call.tool in {"write_file", "upload_file", "update_row", "send_email"}
         ):
-            tainted_keys, taint_exhausted = self._taint.matches(
-                flow_agent, checked
-            )
+            tainted_keys, taint_exhausted = self._taint.matches(flow_agent, checked)
         if taint_exhausted:
             # The check is incomplete: unchecked leaves could hold taint,
             # so no top-level value is proven clean. Mask them all.
-            masked = {
-                key: "[REDACTED:tainted_content]" for key in call.arguments
-            }
+            masked = {key: "[REDACTED:tainted_content]" for key in call.arguments}
         elif tainted_keys:
             masked = dict(call.arguments)
             for key in tainted_keys:

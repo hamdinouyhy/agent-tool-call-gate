@@ -738,9 +738,22 @@ def test_taint_check_hashes_at_most_500_fragments_per_call(tmp_path):
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
     observe(gate)
     public = [f"ordinary public item {i:04}" for i in range(500)]
-    for parts, verdict in (
-        (public[:499] + [SECRET], "deny"),
-        (public + [SECRET], "allow"),
+    # Phase 4 review (C3): the budget used to fail open — 500 public
+    # items starved the secret out of the 500-hash budget and the call
+    # allowed. It now fails closed: when the budget runs out with
+    # leaves unchecked, the gate denies with taint:budget_exhausted
+    # instead of treating "no match found" as "clean". The boundary is
+    # exact: with 498 public items the secret's first fragment is still
+    # checked in the first round-robin round (a real taint match); with
+    # 499 it is not reached, and the exhaustion probe finds it.
+    for parts, verdict, reasons in (
+        (
+            public[:498] + [SECRET],
+            "deny",
+            ["tainted_content:arguments.fields"],
+        ),
+        (public[:499] + [SECRET], "deny", ["taint:budget_exhausted"]),
+        (public + [SECRET], "deny", ["taint:budget_exhausted"]),
     ):
         result = gate.evaluate(
             tool="update_row",
@@ -748,6 +761,7 @@ def test_taint_check_hashes_at_most_500_fragments_per_call(tmp_path):
             agent_id="alice",
         )
         assert result.verdict == verdict
+        assert result.reasons == reasons
     gate.close()
 
 

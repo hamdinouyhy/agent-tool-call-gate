@@ -363,7 +363,11 @@ class AuditLog:
             # that floor past the corrected call. Stale shingles fail
             # closed until the next observe prunes them, so the prune
             # stays on the observe path only.
-            if (fragments or shingles) and not changes["added_fragments"] and not changes["added_shingles"]:
+            if (
+                (fragments or shingles)
+                and not changes["added_fragments"]
+                and not changes["added_shingles"]
+            ):
                 # Total truncation: the correction stored nothing, but
                 # the old rows are already deleted in this transaction.
                 # Fail loud so the caller knows the correction did not

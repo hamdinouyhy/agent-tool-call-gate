@@ -121,9 +121,9 @@ def _looks_char_spaced(value: str) -> bool:
     every character. An ordinary sentence never looks like this.
     """
     tokens = value.split()
-    return len(tokens) >= 2 and sum(
-        1 for token in tokens if len(token) == 1
-    ) * 2 > len(tokens)
+    return len(tokens) >= 2 and sum(1 for token in tokens if len(token) == 1) * 2 > len(
+        tokens
+    )
 
 
 def _despace(value: str) -> str:

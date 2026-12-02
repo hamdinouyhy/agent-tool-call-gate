@@ -7,7 +7,7 @@ from typing import Any
 
 from .matching import has_pattern
 from .matching import matches as pattern_matches
-from .normalize import JOIN_STRIP_CHARS, scan_variants, strip_join_separators
+from .normalize import JOIN_STRIP_CHARS, scan_variants
 from .policy import Policy
 
 _PEM_COMPLETE = re.compile(
@@ -153,9 +153,7 @@ def _join_redacted_dict(value: dict, policy: Policy) -> dict:
         if isinstance(item, dict):
             return {key: rebuild(child, (*path, key)) for key, child in item.items()}
         if isinstance(item, list):
-            return [
-                rebuild(child, (*path, index)) for index, child in enumerate(item)
-            ]
+            return [rebuild(child, (*path, index)) for index, child in enumerate(item)]
         return item
 
     return rebuild(value, ())
@@ -191,8 +189,7 @@ def redact(value: Any, policy: Policy) -> Any:
                 joined = key + "=" + item
                 for pattern in (*policy.credentials, *policy.pii):
                     if any(
-                        has_pattern(pattern, variant)
-                        for variant in scan_variants(key)
+                        has_pattern(pattern, variant) for variant in scan_variants(key)
                     ):
                         continue
                     if any(
