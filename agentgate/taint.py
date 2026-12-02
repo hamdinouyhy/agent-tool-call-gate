@@ -430,29 +430,6 @@ class TaintStore:
                 for variant in _leaf_variants(leaf):
                     triples.append((key, variant))
 
-        # Cross-chunk (K7) joined candidates: the recent outbound
-        # stream joined to this call's leaves, per top-level key. The
-        # same evidence standard as a leaf (>= 1 fragment, or >= 2
-        # distinct shingles) applies to the joined text, so a sentence
-        # split across calls or across sibling fields is caught when
-        # the pieces rejoin. The window is centred on the junction:
-        # the buffer tail holds the previous chunks, the leaf head the
-        # current one. Skipped when the key contributes no text (an
-        # empty call must not deny on the buffer alone), and when the
-        # buffer is empty and the key holds a single value leaf (then
-        # the joined text is the leaf itself, already checked).
-        for key, value in arguments.items():
-            raw = list(_value_leaves(value))
-            joined_leaves = "".join(raw)
-            if not joined_leaves:
-                continue
-            buffered = self._recent.get(agent_id, "")
-            if not buffered and len(raw) <= 1:
-                continue
-            joined = buffered[-_JOIN_TAIL:] + joined_leaves[:_JOIN_HEAD]
-            for variant in _leaf_variants(joined):
-                triples.append((key, variant))
-
         # Check fragment leaves first, preserving their existing ordering, then
         # spend the same call-wide hash budget on shingles. A fragment match
         # alone taints a key; a shingle match needs a second DISTINCT shared
@@ -480,4 +457,68 @@ class TaintStore:
                     matched.add(fingerprint)
                     if len(matched) >= 2:
                         found.add(key)
+
+        # Cross-chunk (K7) joined check, design Amendment A1: only
+        # evidence spanning a junction counts. The segments for a key
+        # are the buffer tail plus the key's value leaves in order
+        # (the leaves' concatenation capped at _JOIN_HEAD chars, the
+        # last leaf cut to fit). A shingle or fragment in the joined
+        # text but in NO segment's set must contain words from two
+        # adjacent segments, which is exactly the pieces rejoining.
+        # The buffer tail alone can never taint a call: its windows
+        # are in its own segment set and subtract out. The check runs
+        # only when the leaf check did not already exhaust, and it
+        # shares the remaining budget: running out marks the call
+        # exhausted (fail-closed), and the key whose check ran out is
+        # not trusted.
+        if not exhausted:
+            buffered = self._recent.get(agent_id, "")
+            tail = buffered[-_JOIN_TAIL:]
+            spent = 0
+
+            def collect(fn, text, limit):
+                nonlocal spent
+                values = list(fn(text, limit))
+                spent += len(values)
+                return set(values)
+
+            tail_done = False
+            tail_fr: set[str] = set()
+            tail_sh: set[str] = set()
+            for key, value in arguments.items():
+                raw = list(_value_leaves(value))
+                joined_leaves = "".join(raw)
+                if not joined_leaves:
+                    continue
+                if not buffered and len(raw) <= 1:
+                    continue
+                if not tail_done:
+                    tail_fr = collect(fingerprints, tail, 8) if tail else set()
+                    tail_sh = collect(shingles, tail, 32) if tail else set()
+                    tail_done = True
+                    if spent > remaining:
+                        exhausted = True
+                        break
+                head_parts: list[str] = []
+                room = _JOIN_HEAD
+                for leaf in raw:
+                    if room <= 0:
+                        break
+                    head_parts.append(leaf[:room])
+                    room -= len(head_parts[-1])
+                joined = tail + "".join(head_parts)
+                joined_fr = collect(fingerprints, joined, 8)
+                joined_sh = collect(shingles, joined, 160)
+                seg_fr = set(tail_fr)
+                seg_sh = set(tail_sh)
+                for part in head_parts:
+                    seg_fr |= collect(fingerprints, part, 8)
+                    seg_sh |= collect(shingles, part, 128)
+                if spent > remaining:
+                    exhausted = True
+                    break
+                if (joined_fr - seg_fr) & known:
+                    found.add(key)
+                if len((joined_sh - seg_sh) & known_shingles) >= 2:
+                    found.add(key)
         return [key for key in arguments if key in found], exhausted

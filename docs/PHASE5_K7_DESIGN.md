@@ -72,13 +72,16 @@ agent's recent outbound stream joined to the current call's leaves.
   parts. The 128/256 bounds keep the joined text short (at most 384
   chars, about 60 shingles) so it cannot starve the shared 500-hash
   matching budget.
-- The joined candidate goes through the same `_leaf_variants` as a
-  leaf (despace, line-join, strip-punct, percent-decode) and the same
-  fragment/shingle checks with the same thresholds (>= 1 fragment, or
-  >= 2 distinct shingles, per top-level key). A match attributes to
-  that key exactly like a leaf match, with the same verdicts (deny
-  for a broad write/upload/update, ask for `send_email`, and the same
-  `tainted_content:arguments.<key>` reason).
+- The joined candidate is checked for junction-spanning evidence
+  only (see Amendment A1): a shingle or fragment counts when it is
+  in the joined text but in no single segment's set, where the
+  segments are the buffer tail plus the key's value leaves in order.
+  A match attributes to that key exactly like a leaf match, with the
+  same verdicts (deny for a broad write/upload/update, ask for
+  `send_email`, and the same `tainted_content:arguments.<key>`
+  reason). The joined check shares the remaining 500-hash budget
+  with the leaf check and is skipped when the leaf check already
+  exhausted.
 - Within-call splits are caught the same way: the joined candidate
   for a key concatenates all of that key's leaves, so sibling fields
   that together reconstruct the sentence match in the same call.
@@ -93,6 +96,42 @@ agent's recent outbound stream joined to the current call's leaves.
   chunked send interleaved with up to ~400 chars of other payload
   still joins. Interleaving more than the buffer holds breaks the
   join; that is the documented residual.
+
+## Amendment A1 (measured, 2 Dec 2026): only junction-spanning evidence counts
+
+The scheme as first written joined the buffer tail to the leaves and
+checked the joined text like a leaf. That is wrong, and a Phase 3
+test caught it before any fuzz run: after an allowed restricted write
+of the observed sentence (same-trust, K5), the buffer tail alone
+contains the whole sentence, so the joined candidate for EVERY later
+call matches, and the reason names the first key in argument order
+(`tainted_content:arguments.destination` for an upload whose content
+is the tainted leaf). The buffer tail alone must never taint a call.
+
+Revised rule: the joined check counts only evidence that spans a
+junction. For each top-level key, the segments are the buffer tail
+plus the key's value leaves in order (the leaves' concatenation is
+capped at 256 chars, the last leaf cut to fit). Let J be the joined
+text and S the per-segment sets. A shingle or fragment counts only
+when it is in J but in NO segment's set: a window entirely inside one
+segment is that segment's own evidence (already checked per-leaf, or
+already sent), and only a window containing words from two adjacent
+segments proves the pieces rejoin. Fragments use the same rule
+(>= 1 spanning fragment, >= 2 distinct spanning shingles). The
+thresholds are unchanged; only the counted set changes.
+
+Cost: the joined check runs only when the leaf check did not already
+exhaust, and it shares the remaining 500-hash budget: hashes are
+counted as they are computed, and running out marks the call
+exhausted (fail-closed, same as the leaf budget). The leaf budget
+semantics and the pinned 498/499/500 boundary test are untouched.
+
+Composition note for item 2 (K1): this check runs on the raw joined
+string, with no decode variants. An encoded split (for example a
+reversed sentence split across fields) needs the decode readings
+applied to the joined string as well; item 2 extends this check with
+them. The 177 K7 cases need no decoding (simulation used the raw
+joined text and caught 177/177), so this item ships without it.
 
 ## Predicted effect (simulated before coding, not measured on the gate)
 
