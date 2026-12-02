@@ -18,3 +18,22 @@ def policy_factory(tmp_path):
         return path
 
     return make
+
+
+@pytest.fixture
+def null_gate(tmp_path, policy_factory):
+    from agentgate import Gate
+
+    def configure(policy):
+        policy["defaults"]["action"] = "allow"
+        policy["ask_threshold"] = 100
+        policy.pop("budgets", None)
+        policy["credentials"] = []
+        policy["pii"] = []
+        for rule in policy["tools"].values():
+            rule.update(action="allow", cost=0, sensitivity=0, args_schema={"type": "object"})
+            rule.pop("allowlist", None)
+
+    gate = Gate(policy_factory(configure), tmp_path / "null.db")
+    yield gate
+    gate.close()

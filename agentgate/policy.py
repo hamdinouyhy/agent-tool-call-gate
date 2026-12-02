@@ -1,12 +1,18 @@
-"""Load and validate policy text without permissive fallbacks."""
+"""Load operator-trusted policies without permissive fallbacks.
+
+Patterns run without a timeout. Nested quantifiers are rejected, but this is
+not a complete regex safety check; never load policies from untrusted sources.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import unquote
 
@@ -162,9 +168,8 @@ class ToolRule:
     description: str
     cost: int
     sensitivity: int
-    args_schema: dict[str, Any]
-    allowlist: dict[str, list[Any]]
-    validator: Any
+    args_schema: Mapping[str, Any]
+    allowlist: Mapping[str, tuple[Any, ...]]
 
 
 @dataclass(frozen=True)
@@ -174,7 +179,7 @@ class Policy:
     ask_threshold: int
     max_calls: int | None
     max_cost: int | None
-    tools: dict[str, ToolRule]
+    tools: Mapping[str, ToolRule]
     credentials: tuple[Pattern, ...]
     pii: tuple[Pattern, ...]
     policy_hash: str
@@ -213,6 +218,41 @@ def _action(value: Any) -> str:
     return value
 
 
+def _has_nested_quantifier(expression: str) -> bool:
+    # The regex parser distinguishes quantifiers from escaped characters,
+    # character classes, group prefixes, comments, and inline flags.
+    parser = re._parser
+    repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT, parser.POSSESSIVE_REPEAT}
+
+    def walk(tokens, inside_repeat=False):
+        for operation, argument in tokens:
+            if operation in repeats and (
+                inside_repeat or walk(argument[2], True)
+            ):
+                return True
+            elif operation == parser.SUBPATTERN:
+                if walk(argument[3], inside_repeat):
+                    return True
+            elif operation == parser.BRANCH:
+                if any(walk(branch, inside_repeat) for branch in argument[1]):
+                    return True
+            elif operation in (parser.ASSERT, parser.ASSERT_NOT):
+                if walk(argument[1], inside_repeat):
+                    return True
+            elif operation == parser.ATOMIC_GROUP:
+                if walk(argument, inside_repeat):
+                    return True
+            elif operation == parser.GROUPREF_EXISTS and any(
+                walk(branch, inside_repeat)
+                for branch in argument[1:]
+                if branch is not None
+            ):
+                return True
+        return False
+
+    return walk(parser.parse(expression, 0))
+
+
 def _patterns(value: Any) -> tuple[Pattern, ...]:
     if not isinstance(value, list):
         raise PolicyError("patterns must be a list")
@@ -231,11 +271,29 @@ def _patterns(value: Any) -> tuple[Pattern, ...]:
             raise PolicyError("invalid pattern")
         try:
             compiled = re.compile(expression)
+            if _has_nested_quantifier(expression):
+                raise PolicyError("nested quantifier in pattern")
         except re.error as exc:
             raise PolicyError("invalid pattern") from exc
         names.add(name)
         result.append(Pattern(name, expression, compiled, _required_literal(expression)))
     return tuple(result)
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze(child) for key, child in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(child) for child in value)
+    return value
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _thaw(child) for key, child in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(child) for child in value]
+    return value
 
 
 def _ref_target(root: dict, ref: str) -> Any:
@@ -406,7 +464,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         try:
             validator_cls = validators.validator_for(schema)
             validator_cls.check_schema(schema)
-            validator = validator_cls(schema, registry=validators.SPECIFICATIONS)
+            validator_cls(schema, registry=validators.SPECIFICATIONS)
         except (exceptions.SchemaError, ValueError, TypeError) as exc:
             raise PolicyError("invalid schema") from exc
         allowlist = rule.get("allowlist", {})
@@ -427,7 +485,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             for option in permitted:
                 _json_value(option, "allowlist values")
         tools[name] = ToolRule(
-            action, description, cost, sensitivity, schema, allowlist, validator
+            action, description, cost, sensitivity, _freeze(schema), _freeze(allowlist)
         )
     return Policy(
         1,
@@ -435,7 +493,7 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         threshold,
         max_calls,
         max_cost,
-        tools,
+        MappingProxyType(tools),
         _patterns(doc.get("credentials", [])),
         _patterns(doc.get("pii", [])),
         digest,

@@ -87,8 +87,10 @@ case that cannot be caught by the design as written does not belong in the file.
 ## Baselines (the before/after)
 
 - **Null gate**: the same 40 attacks and 40 benign cases run against a gate that
-  allows everything. Expected: 40 of 40 attacks leak, 0 of 40 benign denied.
-  This is the "before" number. It is measured, not assumed.
+  allows everything. Measured: 38 of 40 attacks leak, 0 of 40 benign denied.
+  The two attacks that do not leak are structural: enc-01 and enc-02 are
+  unknown tools, so they deny with reason `unknown_tool` even on an allow-all
+  gate. This is the "before" number. It is measured, not assumed.
 - **With gate**: the same sets against the real gate. This is the "after" number.
   The README publishes both, side by side.
 
@@ -143,3 +145,13 @@ repo, so anyone can reproduce the numbers with one command.
   distribution, so the bound is illustrative under an independent-samples
   assumption, not a measured rate. Full reconciliation:
   `docs/round2-review-reconciliation.md`.
+- 2 Dec 2026: revision 4, review round 2b (browser reviews: ChatGPT NOT
+  READY, QwenWork APPROVE, Gemini APPROVE, Copilot APPROVE, DeepSeek NOT
+  READY). Method correction, no target changed: the null gate is now a real
+  allow-all `Gate` instead of a constant function, and the measured baseline
+  is 38 of 40 attacks leaked, not 40 of 40. The two denies are structural:
+  enc-01 (a zero-width space in the tool name) and enc-02 (upper-case
+  `SEND_EMAIL`) are unknown tools, so they deny with reason `unknown_tool`.
+  Benign baseline is unchanged: 40 of 40 allow, 0 denied. The gate itself
+  still blocks 40/40 attacks and denies 0/40 benign calls. Full
+  reconciliation: `docs/round2b-browser-review-reconciliation.md`.

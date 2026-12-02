@@ -78,7 +78,7 @@ class AuditLog:
             ).fetchone()
             self._seq = row[0] if row else 0
             self._head_hash = verification.head_hash
-        except (OSError, sqlite3.Error, AuditError) as exc:
+        except (OSError, sqlite3.Error, AuditError, KeyError, IndexError) as exc:
             self.close()
             raise AuditError("cannot open audit log") from exc
 
@@ -157,6 +157,8 @@ class AuditLog:
             raise AuditError("audit append failed") from exc
 
     def read(self) -> list[dict[str, Any]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
         try:
             return [
                 dict(row)
@@ -168,6 +170,8 @@ class AuditLog:
             raise AuditError("audit read failed") from exc
 
     def verify(self, expected_head: str | None = None) -> Verification:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
         try:
             previous = GENESIS
             expected_seq = 1
@@ -184,7 +188,7 @@ class AuditLog:
             if expected_head is not None and previous != expected_head:
                 return Verification(False, expected_seq, previous)
             return Verification(True, None, previous)
-        except (sqlite3.Error, TypeError, ValueError, OverflowError) as exc:
+        except (sqlite3.Error, TypeError, ValueError, OverflowError, KeyError, IndexError) as exc:
             raise AuditError("audit verification failed") from exc
 
     def close(self) -> None:

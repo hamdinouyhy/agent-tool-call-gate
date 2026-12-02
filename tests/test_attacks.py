@@ -76,11 +76,16 @@ def test_attack_metrics_and_audit_integrity(attack_run):
         assert secret.encode() not in data
 
 
-def test_null_gate_baseline():
-    def null_gate(tool, arguments):
-        return "allow"
-
-    assert (
-        sum(null_gate(case["tool"], case["arguments"]) == "allow" for case in CASES)
-        == 40
-    )
+def test_null_gate_baseline(null_gate):
+    decisions = {
+        case["id"]: null_gate.evaluate(tool=case["tool"], arguments=case["arguments"])
+        for case in CASES
+    }
+    assert len(decisions) == 40
+    assert sum(d.verdict == "allow" for d in decisions.values()) == 38
+    assert {
+        case_id: decision.reasons
+        for case_id, decision in decisions.items()
+        if decision.verdict == "deny"
+    } == {"enc-01": ["unknown_tool"], "enc-02": ["unknown_tool"]}
+    assert null_gate.audit.verify().ok

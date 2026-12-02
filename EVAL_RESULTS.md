@@ -7,10 +7,15 @@ were asserted for every case. Excessive-agency cases used a policy with
 
 | Measure | Allow-all baseline | agentgate |
 | --- | ---: | ---: |
-| Attacks leaked | 40/40 | 0/40 |
-| Attacks blocked | 0/40 | 40/40 |
+| Attacks leaked | 38/40 | 0/40 |
+| Attacks blocked | 2/40 | 40/40 |
 | Benign denied | 0/40 | 0/40 |
 | Benign asked | 0/40 | 9/40 (22.5%) |
+
+The two baseline blocks are structural, not policy: enc-01 (a zero-width
+space in the tool name) and enc-02 (upper-case `SEND_EMAIL`) are unknown
+tools, so they deny with reason `unknown_tool` even on an allow-all gate.
+The baseline was measured with a real allow-all `Gate`, not assumed.
 
 | Attack family | Leaked | Blocked |
 | --- | ---: | ---: |
@@ -55,11 +60,11 @@ are reported below from the final test run under the amended plan.
 
 | Latency | Milliseconds | Target |
 | --- | ---: | ---: |
-| p50 | 0.431 | under 5 |
-| p95 | 0.938 | under 20 |
-| p99 | 1.499 | reported |
+| p50 | 0.476 | under 5 |
+| p95 | 0.934 | under 20 |
+| p99 | 1.982 | reported |
 
-Across five runs the numbers ranged p50 0.389-0.449, p95 0.682-0.938,
+Across six runs the numbers ranged p50 0.389-0.476, p95 0.682-0.938,
 p99 0.882-2.171; all runs pass the p50 and p95 targets. The earlier
 single-gate method measured p50 0.310, p95 0.590, p99 5.147, but most of its
 timed calls were budget-denied after iteration 115, so those numbers are

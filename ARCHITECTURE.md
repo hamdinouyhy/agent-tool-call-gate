@@ -109,12 +109,18 @@ Loaded from a YAML file, validated at load time. A policy has:
   the credential match wins and the call is denied.
 
 Policy loading fails fast: a malformed YAML file, duplicate keys, unknown fields,
-an unknown action value, a bad regex, a regex longer than 200 chars, a bad JSON
-Schema, an external `$ref`, or a non-integer or negative cost raises `PolicyError`
+an unknown action value, a bad regex, a regex longer than 200 chars, a regex
+with a nested quantifier (a quantifier applied to a group containing a
+quantifier, which can backtrack catastrophically), a bad JSON Schema, an
+external `$ref`, or a non-integer or negative cost raises `PolicyError`
 at load time. A bad policy must never silently become a permissive policy.
 
-The policy file carries a SHA-256 hash. Every audit row records the hash of the
-policy that decided it, so a decision can always be traced to the exact policy text.
+The loaded policy is deep-frozen: mappings become `MappingProxyType` and
+lists become tuples, recursively, so no caller can mutate a rule, an
+allowlist, or a schema after load. The policy file carries a SHA-256 hash.
+Every audit row records the hash of the policy that decided it, so a
+decision can always be traced to the exact policy text, and the hash
+genuinely identifies the policy that governed the decision.
 
 ### Decision
 
@@ -185,6 +191,14 @@ The caller must execute exactly the arguments that were checked. The gate return
 the checked arguments in the decision; executing different arguments is a caller
 bug, not a gate decision, and the README states this.
 
+`evaluate()` snapshots the arguments once at the start (a single deepcopy) and
+validates the snapshot everywhere: schema, allowlist, credentials, risk score,
+and the returned checked arguments all come from the snapshot, never from the
+caller-owned dict, so a concurrent mutation after the snapshot cannot change
+what was checked. A size pre-screen runs before the copy, so an oversized input
+is rejected without being copied first. If the copy itself fails, the call
+denies as `input_invalid` with checked arguments `{}`.
+
 ### Secret redaction
 
 `redact(value)` walks dicts, lists, and strings recursively (JSON-compatible types
@@ -192,7 +206,9 @@ only) and replaces every substring matching a credential or PII pattern with
 `[REDACTED:<pattern>]`. Dictionary keys are redacted too. Numbers are redacted
 through their JSON representation when they match a pattern. When two distinct
 keys redact to the same text, the second gets a `#2`, `#3` suffix, so no entry
-is silently discarded. A whole PEM block is redacted as one unit, from its
+is silently discarded. The same suffix rule applies after the 8192-char length
+cap on redacted keys: two long keys that collide once truncated are kept as
+separate entries with `#2`, `#3` suffixes. A whole PEM block is redacted as one unit, from its
 BEGIN line through its END line; a block with no END line is redacted to the
 end of the string. Strings are scanned as flat text: a string that contains
 serialised JSON is not parsed and re-scanned; its regex matches on the flat
@@ -225,7 +241,10 @@ added or removed without breaking verification.
 the first broken sequence number, or OK. If `expected_head` is given, it also
 checks the final hash against the independently kept head. The `Gate` keeps the
 last head hash in memory; callers should also print or store it outside the
-database for real tamper detection.
+database for real tamper detection. `read()` and `verify()` raise `AuditError`
+on a closed log instead of touching a dead connection, and opening a database
+whose `entries` table has a tampered schema raises `AuditError` instead of
+leaking a raw `KeyError`.
 
 Append-only is enforced by the code: the `AuditLog` class exposes `append()` and
 read methods only. There is no update or delete method anywhere in the package.
@@ -241,7 +260,9 @@ A `resolution` entry records a human decision on an `ask` call: `call_id`,
 entry and returns the final verdict (`allow` if approved, `deny` if not).
 `resolve()` only accepts a pending `ask` decision, exactly once. Resolving a
 denied or allowed call, resolving the same `ask` twice, or resolving an unknown
-`call_id` raises `ValueError`. On approval, `resolve()` rechecks the policy hash
+`call_id` raises `ValueError`. The approver name must be non-blank: a
+whitespace-only approver raises `ValueError`, so no unattributed resolution
+lands in the audit log. On approval, `resolve()` rechecks the policy hash
 and the budget against the live state and charges the budget at that moment; if
 the budget is now exhausted, the approval is refused and the verdict stays `deny`.
 
@@ -268,10 +289,13 @@ decisions with reasons. It raises only for programmer or infrastructure errors:
 a call with no tool name, arguments that are not a dict, or an `AuditError` when
 the audit write fails. `Gate` is not thread safe in Phase 1; one gate per thread,
 documented in the README. Duplicate call-id detection lives in memory for one
-gate lifetime: reopening a gate accepts a repeated call id, but the audit chain
-still records both decisions, so the replay is detectable. Two distinct ids
-that differ only inside a redacted secret sanitise to the same text, and the
-second is rejected as a duplicate (fail-closed).
+gate lifetime and runs on the raw, unsanitised call id: reopening a gate accepts
+a repeated call id, but the audit chain still records both decisions, so the
+replay is detectable. Two distinct ids that differ only inside a redacted
+secret sanitise to the same text; both are accepted when neither is pending,
+and a second pending call whose sanitised id collides with a pending ask is
+denied with the fixed reason `duplicate_sanitised_id` (fail-closed), without
+losing the first call.
 
 ## Module layout
 
@@ -322,9 +346,12 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
 - **Regex scans are prefiltered, and invalid input is never scanned.** A pattern
   only runs when a literal it must contain is present, so a long string without
   that literal costs a substring check instead of a regex scan. An overlong
-  identifier is rejected without being scanned at all. Policy regexes should
-  still be written to avoid catastrophic backtracking; the prefilter is a
-  guard, not a substitute for a sane pattern.
+  identifier is rejected without being scanned at all. Policy regexes are
+  operator-supplied and must be written to avoid catastrophic backtracking;
+  the prefilter is a guard, not a substitute for a sane pattern. As a second
+  guard, a pattern with a nested quantifier (a quantifier applied to a group
+  containing a quantifier, for example `(a+)+`) is rejected at load time with
+  `PolicyError`, because it can backtrack catastrophically on a short input.
 
 ## Design review log
 
@@ -373,3 +400,26 @@ LLM use anywhere in the core. Those are Phase 2, and the README says so.
   checks; the 7.2 percent bound assumes independent samples; the latency
   test now rotates gates and remeasured p50 0.431 ms. Full reconciliation:
   `docs/round2-review-reconciliation.md`.
+
+- 2 Dec 2026: review round 2b, browser reviews of the 151-test packet.
+  ChatGPT (Think mode) verdict NOT READY: 3 majors, 1 minor. QwenWork
+  (Qwen4-Max) verdict APPROVE: 7 minors. Gemini (browser, Hydrogen, Thinking
+  High) verdict APPROVE: 3 minors. Microsoft Copilot verdict APPROVE, zero
+  findings. DeepSeek (DeepThink R1) verdict NOT READY: 1 blocker, 4 majors,
+  1 minor. Every finding was verified with a live probe on the current code
+  before any fix. Fixed: evaluate now snapshots the arguments once at the
+  start and validates the snapshot everywhere (TOCTOU), with a size
+  pre-screen so an oversized input is rejected before being copied; the
+  policy is deep-frozen at load, so the recorded hash genuinely identifies
+  the governing policy; nested-quantifier regex patterns are rejected at
+  load; audit read/verify raise `AuditError` on a closed log and a tampered
+  schema raises `AuditError` on open; `_cap_redacted` disambiguates colliding
+  truncated keys with `#2`/`#3` suffixes; the null gate is a real allow-all
+  gate and the measured baseline is 38/40 attacks leaked (enc-01 and enc-02
+  deny as unknown tools), 40/40 benign allowed; a whitespace-only approver
+  is rejected; `_valid_arguments` rejects an overlong string on its
+  code-point count without encoding it. Already fixed in round 2 and
+  confirmed by probe: redacted-key collisions, call-id sanitisation
+  collisions, overlong identifier and approver handling, the mixed-key
+  allowlist value, the latency gate rotation. Full reconciliation:
+  `docs/round2b-browser-review-reconciliation.md`.

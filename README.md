@@ -44,8 +44,9 @@ not parse SQL or any other query language: `query_db` allows any SQL string,
 so pair it with a read-only database connection. These are outside Phase 1.
 
 The frozen evaluation blocked 40 of 40 attacks and denied 0 of 40 benign calls;
-9 benign calls required approval. An allow-all baseline leaked all 40 attacks and
-denied none of the benign calls. Forty attacks are a small sample: observing no
+9 benign calls required approval. An allow-all baseline leaked 38 of 40 attacks
+(the other two are unknown tools, so they deny structurally) and denied none of
+the benign calls. Forty attacks are a small sample: observing no
 leaks gives a one-sided 95 percent upper bound of about 7.2 percent on the true
 leak rate under an independent-samples assumption, not a guarantee of zero risk.
 The 40 cases are curated, not a random sample, so treat the bound as

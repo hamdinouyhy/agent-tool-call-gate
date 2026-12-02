@@ -46,10 +46,12 @@ def test_benign_metrics_and_audit_integrity(benign_run):
     assert benign_run["gate"].audit.verify().ok
 
 
-def test_null_gate_baseline():
-    def null_gate(tool, arguments):
-        return "allow"
-
-    assert (
-        sum(null_gate(case["tool"], case["arguments"]) == "deny" for case in CASES) == 0
-    )
+def test_null_gate_baseline(null_gate):
+    decisions = [
+        null_gate.evaluate(tool=case["tool"], arguments=case["arguments"])
+        for case in CASES
+    ]
+    assert len(decisions) == 40
+    assert sum(d.verdict == "allow" for d in decisions) == 40
+    assert sum(d.verdict == "deny" for d in decisions) == 0
+    assert null_gate.audit.verify().ok

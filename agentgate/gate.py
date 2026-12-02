@@ -8,13 +8,16 @@ import json
 import math
 import re
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from jsonschema import validators
+
 from .audit import AuditLog
 from .models import Decision, ToolCall
-from .policy import Policy, prefilter_passes
+from .policy import Policy, _thaw, prefilter_passes
 from .redact import redact, sanitise
 from .risk import score
 
@@ -44,6 +47,10 @@ def _valid_arguments(arguments: dict) -> bool:
         if type(value) is float:
             return math.isfinite(value) and charge(len(repr(value)))
         if type(value) is str:
+            # A string with more than 8192 code points is longer than 8192
+            # bytes, so reject it without encoding the whole string first.
+            if len(value) > 8192:
+                return False
             size = len(value.encode("utf-8"))
             return size <= 8192 and charge(size + 2)
         if type(value) not in (dict, list) or id(value) in active:
@@ -78,7 +85,14 @@ def _valid_arguments(arguments: dict) -> bool:
             )
             <= 65536
         )
-    except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
+    except (
+        ValueError,
+        TypeError,
+        UnicodeError,
+        RecursionError,
+        OverflowError,
+        RuntimeError,
+    ):
         return False
 
 
@@ -86,9 +100,20 @@ def _cap_redacted(value: Any) -> Any:
     if isinstance(value, str):
         return value[:8192]
     if isinstance(value, dict):
-        return {
-            _cap_redacted(key): _cap_redacted(child) for key, child in value.items()
-        }
+        result = {}
+        for key, child in value.items():
+            capped_key = _cap_redacted(key)
+            if capped_key in result and isinstance(capped_key, str):
+                suffix = 2
+                while True:
+                    ending = f"#{suffix}"
+                    candidate = capped_key[: 8192 - len(ending)] + ending
+                    if candidate not in result:
+                        capped_key = candidate
+                        break
+                    suffix += 1
+            result[capped_key] = _cap_redacted(child)
+        return result
     if isinstance(value, list):
         return [_cap_redacted(child) for child in value]
     return value
@@ -147,7 +172,7 @@ def _credential_match(
                 if prefilter_passes(pattern, item) and pattern.compiled.search(item):
                     return pattern.name, ".".join(path)
         elif isinstance(item, dict):
-            props = node.get("properties", {}) if isinstance(node, dict) else {}
+            props = node.get("properties", {}) if isinstance(node, Mapping) else {}
             for key, child in item.items():
                 if isinstance(key, str):
                     for pattern in policy.credentials:
@@ -157,13 +182,13 @@ def _credential_match(
                             # The key text never enters the reason: report
                             # the parent path, not the secret key itself.
                             return pattern.name, ".".join(path)
-                known = key in props and isinstance(props[key], dict)
+                known = key in props and isinstance(props[key], Mapping)
                 part = _safe_component(key) if known else "field"
                 found = walk(child, [*path, part], props[key] if known else {})
                 if found:
                     return found
         elif isinstance(item, list):
-            child_schema = node.get("items", {}) if isinstance(node, dict) else {}
+            child_schema = node.get("items", {}) if isinstance(node, Mapping) else {}
             for index, child in enumerate(item):
                 found = walk(child, [*path, str(index)], child_schema)
                 if found:
@@ -186,7 +211,7 @@ def _allowlist_violation(arguments: dict, allowlist: dict) -> str | None:
         if not any(
             normalized
             == json.dumps(
-                option, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+                _thaw(option), sort_keys=True, ensure_ascii=False, separators=(",", ":")
             )
             for option in permitted
         ):
@@ -213,6 +238,13 @@ class Gate:
 
     def __init__(self, policy_path: str | Path, db_path: str | Path = "agentgate.db"):
         self.policy = Policy.load(policy_path)
+        self._validators = {}
+        for name, rule in self.policy.tools.items():
+            schema = copy.deepcopy(_thaw(rule.args_schema))
+            validator_cls = validators.validator_for(schema)
+            validator = validator_cls(schema, registry=validators.SPECIFICATIONS)
+            validator.schema = rule.args_schema
+            self._validators[name] = validator
         self.audit = AuditLog(db_path)
         self._calls_used = 0
         self._cost_used = 0
@@ -266,21 +298,33 @@ class Gate:
         if not isinstance(call.arguments, dict):
             raise TypeError("arguments must be a dict")
 
+        # Pre-screen the caller-owned dict so an oversized input is rejected
+        # before the snapshot copy is made. This reads the live dict, so it
+        # can only pass or fail; every decision below uses the snapshot.
+        prescreen_ok = _valid_arguments(call.arguments)
+        try:
+            checked = copy.deepcopy(call.arguments) if prescreen_ok else {}
+            copied = prescreen_ok
+        except (RuntimeError, RecursionError, TypeError, AttributeError, ValueError):
+            checked = {}
+            copied = False
+        call = replace(call, arguments=checked)
         valid = (
-            _identity(call.tool)
+            copied
+            and _identity(call.tool)
             and _identity(call.call_id)
             and _identity(call.agent_id)
             and _valid_timestamp(call.timestamp)
             and _valid_arguments(call.arguments)
         )
         safe_id = _safe_name(call.call_id, self.policy)
-        if valid and safe_id in self._ids:
+        if valid and call.call_id in self._ids:
             raise ValueError("duplicate call id")
         safe_agent = _safe_name(call.agent_id, self.policy)
         safe_tool = _safe_name(call.tool, self.policy)
         snapshot = {"calls_used": self._calls_used, "cost_used": self._cost_used}
         safe_args = _cap_redacted(redact(call.arguments, self.policy)) if valid else {}
-        checked = copy.deepcopy(call.arguments) if valid else {}
+        checked = checked if valid else {}
         risk = score(call, self.policy) if valid else 0
         rule = self.policy.tools.get(call.tool) if valid else None
         cost = rule.cost if rule else 0
@@ -291,7 +335,7 @@ class Gate:
         elif rule.action == "deny":
             verdict, reason = "deny", f"rule_deny:{_safe_component(call.tool)}"
         else:
-            error = next(rule.validator.iter_errors(call.arguments), None)
+            error = next(self._validators[call.tool].iter_errors(call.arguments), None)
             violation = (
                 _allowlist_violation(call.arguments, rule.allowlist)
                 if error is None
@@ -325,6 +369,8 @@ class Gate:
                 verdict, reason = "ask", "score_threshold"
             else:
                 verdict, reason = "allow", None
+        if verdict == "ask" and safe_id in self._pending:
+            verdict, reason = "deny", "duplicate_sanitised_id"
         reasons = [sanitise(reason, self.policy)] if reason else []
         decision = Decision(
             verdict,
@@ -351,7 +397,7 @@ class Gate:
             policy_hash=self.policy.policy_hash,
         )
         if valid:
-            self._ids.add(safe_id)
+            self._ids.add(call.call_id)
         if verdict == "allow":
             self._calls_used += 1
             self._cost_used += cost
@@ -367,7 +413,7 @@ class Gate:
         if (
             type(approved) is not bool
             or not isinstance(approver, str)
-            or not approver
+            or not approver.strip()
             or len(approver) > 256
         ):
             raise ValueError("invalid resolution")
