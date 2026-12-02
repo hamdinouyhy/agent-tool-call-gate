@@ -197,6 +197,19 @@ def _credential_match(
                 found = walk(child, [*path, part], props[key] if known else {})
                 if found:
                     return found
+                if isinstance(key, str) and isinstance(child, str):
+                    # A credential carried as a label plus a value, e.g.
+                    # {"api_key": "<token>"}, is the same credential as the
+                    # flat "api_key = <token>" spelling. This runs only
+                    # after the value itself was checked, so a credential
+                    # inside the value still reports the value's own path.
+                    joined = key + "=" + child
+                    for pattern in policy.credentials:
+                        if any(
+                            has_pattern(pattern, variant)
+                            for variant in scan_variants(joined)
+                        ):
+                            return pattern.name, ".".join(path)
         elif isinstance(item, list):
             child_schema = node.get("items", {}) if isinstance(node, Mapping) else {}
             for index, child in enumerate(item):
@@ -205,7 +218,10 @@ def _credential_match(
                     return found
         return None
 
-    return walk(value, ["arguments"], schema)
+    found = walk(value, ["arguments"], schema)
+    if found:
+        return found
+    return None
 
 
 def _allowlist_violation(arguments: dict, allowlist: dict) -> str | None:

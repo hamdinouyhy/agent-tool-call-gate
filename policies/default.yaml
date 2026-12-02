@@ -161,13 +161,15 @@ credentials:
   - name: aws_access_key
     pattern: 'AKIA[0-9A-Z]{16}'
   - name: aws_secret
-    pattern: '(?i)aws_secret.{0,20}[0-9A-Za-z/+]{40}'
+    pattern: '(?i)aws[\s_-]?secret.{0,20}(?=[0-9A-Za-z/+]*[0-9/+])[0-9A-Za-z/+]{40}'
   - name: bearer_token
-    pattern: '(?i)bearer\s+[A-Za-z0-9\-._~+/=]{20,}'
+    pattern: '(?i)bearer[\s:]+(?=[A-Za-z0-9\-._~+/=]*[0-9\-._~+/=]|[A-Za-z0-9\-._~+/=]*(?-i:[A-Z]))[A-Za-z0-9\-._~+/=]{20,}'
+  - name: bearer_token_reversed
+    pattern: '(?i)[A-Za-z0-9\-._~+/=]{20,}[\s:]+bearer\b'
   - name: private_key
-    pattern: '-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----'
+    pattern: '-----BEGIN\s+[A-Z\s]*KEY-----'
   - name: api_key
-    pattern: '(?i)(api[_-]?key)\s*[:=]\s*[''"]?[A-Za-z0-9\-_]{16,}'
+    pattern: '(?i)(api[\s._-]?key)[\s._"'':=]*(?=[A-Za-z0-9\-_]*[0-9\-_])[A-Za-z0-9\-_]{16,}'
 pii:
   - name: email
     pattern: '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'

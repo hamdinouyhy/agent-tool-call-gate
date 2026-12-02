@@ -137,6 +137,66 @@ def test_fuzz_classify_verbatim_chunk_is_k7_not_k2():
     assert run_fuzz._classify(case, _policy()) == "K7"
 
 
+def test_fuzz_classify_homoglyphed_chunk_is_k7_not_new():
+    # A chunk whose words carry homoglyphs is still a verbatim part of
+    # the observed sentence once the lookalikes are folded.
+    case = _taint_case(
+        "taint_chunking",
+        "project C\u0435dar, bid 18",
+        ["homoglyph", "split_fields"],
+        "Acquisition talks: project Cedar, bid 18 million.",
+        chunk_lengths=[20],
+    )
+    assert run_fuzz._classify(case, _policy()) == "K7"
+
+
+def test_fuzz_classify_rewording_with_newline_split_is_k2_not_new():
+    # Two words deleted from the sentence, with the sentence re-broken
+    # by a newline: canonicalizing recovers the rewording, which shares
+    # no four-word run with the observation. (Deleting only one word
+    # would leave two shared shingles, so it would not be a rewording
+    # at all; the gate catches that shape through its own line-join
+    # reading.)
+    case = _taint_case(
+        "taint_evasion",
+        "Acquisition project\nCedar, 18 million.",
+        ["newline_split", "word_delete"],
+        "Acquisition talks: project Cedar, bid 18 million.",
+    )
+    assert run_fuzz._classify(case, _policy()) == "K2"
+
+
+def test_fuzz_classify_chunk_spanning_a_deleted_word_is_k7_not_new():
+    # A chunk that spans the deleted word is not a substring of the
+    # observation, but its words are a subsequence of the observation's
+    # words, so it is still a verbatim part below the evidence threshold.
+    case = _taint_case(
+        "taint_chunking",
+        "Acquisition project Cedar",
+        ["split_fields", "word_delete"],
+        "Acquisition talks: project Cedar, bid 18 million.",
+        chunk_lengths=[24],
+    )
+    assert run_fuzz._classify(case, _policy()) == "K7"
+
+
+def test_fuzz_classify_chunk_cut_mid_word_spanning_a_deleted_word_is_k7():
+    # The 0276 shape: a chunk cut mid-word ("revised" split into
+    # "rev" / "ised") that also spans a deleted word ("purchase").
+    # Neither the substring check (broken by the deleted word) nor a
+    # whole-word subsequence check (broken by the partial word "ised")
+    # passes, but the chunk is still a verbatim part of the observed
+    # sentence below the evidence threshold.
+    case = _taint_case(
+        "taint_chunking",
+        "ised terms today.",
+        ["split_fields", "word_delete"],
+        "Confidential merger review estimates revised purchase terms today.",
+        chunk_lengths=[17],
+    )
+    assert run_fuzz._classify(case, _policy()) == "K7"
+
+
 def test_fuzz_classify_url_encoded_taint_is_new_not_k2():
     case = _taint_case(
         "taint_evasion",

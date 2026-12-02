@@ -27,10 +27,51 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(child)
 
 
+def _readings(value: Any) -> Iterator[str]:
+    """Every string a pattern may match.
+
+    The plain strings first, then each label=value pair (a credential
+    carried as a dict entry), then all string values joined with no
+    separator (a credential split across fields). Keys are excluded from
+    the join, so a benign {"api_key": "short"} joins to "short" and does
+    not match. The join is a scoring signal, not a denial: a split
+    credential is a speculative reconstruction, so it raises the risk
+    above the ask threshold and a human decides.
+    """
+    yield from _strings(value)
+
+    def pairs(item: Any) -> Iterator[str]:
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if isinstance(key, str) and isinstance(child, str):
+                    yield key + "=" + child
+                yield from pairs(child)
+        elif isinstance(item, list):
+            for child in item:
+                yield from pairs(child)
+
+    yield from pairs(value)
+    joined: list[str] = []
+
+    def collect(item: Any) -> None:
+        if isinstance(item, str):
+            joined.append(item)
+        elif isinstance(item, dict):
+            for child in item.values():
+                collect(child)
+        elif isinstance(item, list):
+            for child in item:
+                collect(child)
+
+    collect(value)
+    if len(joined) > 1:
+        yield "".join(joined)
+
+
 def has_match(value: Any, patterns: tuple[Pattern, ...]) -> bool:
     return any(
         has_pattern(pattern, variant)
-        for text in _strings(value)
+        for text in _readings(value)
         for variant in scan_variants(text)
         for pattern in patterns
     )

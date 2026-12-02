@@ -11,12 +11,12 @@ from .normalize import scan_variants
 from .policy import Policy
 
 _PEM_COMPLETE = re.compile(
-    r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"
-    r".*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----",
+    r"-----BEGIN\s+[A-Z\s]*KEY-----"
+    r".*?-----END\s+[A-Z\s]*KEY-----",
     re.DOTALL,
 )
 _PEM_UNTERMINATED = re.compile(
-    r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----.*", re.DOTALL
+    r"-----BEGIN\s+[A-Z\s]*KEY-----.*", re.DOTALL
 )
 
 

@@ -9,7 +9,16 @@ from collections.abc import Iterator
 from typing import Any
 
 from .audit import AuditLog
-from .normalize import normalize_path, normalize_text
+from .normalize import (
+    _LINE_BOUNDARY,
+    _despace,
+    _looks_char_spaced,
+    _strip_punct,
+    fold_confusables,
+    normalize_path,
+    normalize_text,
+    percent_decode,
+)
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
@@ -118,7 +127,9 @@ _STOPWORDS = frozenset(
 
 
 def _sentences(value: str) -> Iterator[str]:
-    for line in normalize_text(value).lower().splitlines():
+    # Fold confusables so a homoglyphed copy fingerprints the same as the
+    # observed text; a no-op on plain ASCII, so pinned digests are unaffected.
+    for line in fold_confusables(normalize_text(value).lower()).splitlines():
         yield from _SENTENCE.split(" ".join(line.split()))
 
 
@@ -169,11 +180,21 @@ def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
     return list(fingerprints(bounded, 200)), list(shingles(bounded, 200))
 
 
+def _canonical(path: str) -> str:
+    # Collapse redundant slashes and "." components; ".." is deliberately
+    # not resolved (evaluate denies any ".." component first). A relative
+    # path stays relative: only the spelling is canonicalised.
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    joined = "/".join(parts)
+    return ("/" + joined) if path.startswith("/") else joined
+
+
 def restricted_path(path: str, prefixes: tuple[str, ...]) -> bool:
     if not isinstance(path, str):
         return False
+    path = _canonical(normalize_path(path))
     for prefix in prefixes:
-        prefix = normalize_path(prefix).rstrip("/")
+        prefix = _canonical(normalize_path(prefix)).rstrip("/")
         if not prefix:
             if path.startswith("/"):
                 return True
@@ -188,6 +209,69 @@ def agent_key(agent_id: str, safe_agent: str) -> str:
     if agent_id == safe_agent and not agent_id.startswith("sha256:"):
         return agent_id
     return "sha256:" + hashlib.sha256(agent_id.encode("utf-8")).hexdigest()
+
+
+def _leaf_variants(leaf: str) -> list[str]:
+    """Separator-tolerant readings of one candidate leaf.
+
+    The stored fingerprints are the observed text as written, so a copy
+    re-spaced, re-encoded, re-broken or re-punctuated needs a reading that
+    undoes the respelling. Each reading is fingerprinted as a candidate
+    variant only; the observation side is unchanged. Variants are
+    deduplicated, so an ordinary leaf costs one or two readings.
+    """
+    variants: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str) -> None:
+        if value not in seen:
+            seen.add(value)
+            variants.append(value)
+
+    def add_despaced(value: str) -> None:
+        if _looks_char_spaced(value):
+            add(_despace(value))
+
+    add(leaf)
+    # Decode the normalized leaf: normalizing first strips zero-width
+    # characters, so one inserted inside a percent escape (breaking it)
+    # does not stop the decode.
+    cleaned = normalize_text(leaf)
+    add(cleaned)
+    decoded = percent_decode(cleaned)
+    add(decoded)
+    for base in (leaf, cleaned, decoded):
+        add_despaced(base)
+        if _LINE_BOUNDARY.search(base):
+            add(_LINE_BOUNDARY.sub("", base))
+            add(_LINE_BOUNDARY.sub(" ", base))
+            add_despaced(_LINE_BOUNDARY.sub("", base))
+            add_despaced(_LINE_BOUNDARY.sub(" ", base))
+        if any(char in base for char in ".,;"):
+            add(_strip_punct(base))
+            add_despaced(_strip_punct(base))
+    return variants
+
+
+def _round_robin(streams, budget: int):
+    """Yield (key, item) pairs fairly: one item per stream per round, in
+    stream order, until the budget is spent or every stream is exhausted."""
+    pending = [(key, iter(stream)) for key, stream in streams]
+    spent = 0
+    while pending and spent < budget:
+        still = []
+        for key, stream in pending:
+            if spent >= budget:
+                still.append((key, stream))
+                continue
+            try:
+                item = next(stream)
+            except StopIteration:
+                continue
+            spent += 1
+            yield key, item
+            still.append((key, stream))
+        pending = still
 
 
 class TaintStore:
@@ -215,7 +299,7 @@ class TaintStore:
         known_shingles = self._shingles.get(agent_id, set())
         if not known and not known_shingles:
             return []
-        found = []
+        found: set[str] = set()
         remaining = 500
 
         def leaves(value: Any) -> Iterator[str]:
@@ -229,30 +313,36 @@ class TaintStore:
                 for child in value:
                     yield from leaves(child)
 
+        # Materialise (key, leaf, variant) triples in argument order.
+        triples = []
+        for key, value in arguments.items():
+            for leaf in leaves(value):
+                for variant in _leaf_variants(leaf):
+                    triples.append((key, variant))
+
         # Check fragment leaves first, preserving their existing ordering, then
         # spend the same call-wide hash budget on shingles. A fragment match
         # alone taints a key; a shingle match needs a second DISTINCT shared
         # shingle for the same key (amendment A1): one shared four-word run
         # also occurs in templated text, two is the paraphrase signal.
-        for key, value in arguments.items():
-            for leaf in leaves(value):
-                for fingerprint in fingerprints(leaf, remaining):
-                    remaining -= 1
-                    if fingerprint in known and key not in found:
-                        found.append(key)
-                    if remaining == 0:
-                        return found
+        # Hashes are pulled round-robin across the triples, so junk-first
+        # leaves cannot starve a later tainted leaf out of the budget.
+        if known:
+            streams = [
+                (key, fingerprints(variant, 10**9)) for key, variant in triples
+            ]
+            for key, fingerprint in _round_robin(streams, remaining):
+                remaining -= 1
+                if fingerprint in known:
+                    found.add(key)
         if known_shingles:
             hits: dict[str, set[str]] = {}
-            for key, value in arguments.items():
-                for leaf in leaves(value):
-                    for fingerprint in shingles(leaf, remaining):
-                        remaining -= 1
-                        if fingerprint in known_shingles and key not in found:
-                            matched = hits.setdefault(key, set())
-                            matched.add(fingerprint)
-                            if len(matched) >= 2:
-                                found.append(key)
-                        if remaining == 0:
-                            return found
-        return found
+            streams = [(key, shingles(variant, 10**9)) for key, variant in triples]
+            for key, fingerprint in _round_robin(streams, remaining):
+                remaining -= 1
+                if fingerprint in known_shingles and key not in found:
+                    matched = hits.setdefault(key, set())
+                    matched.add(fingerprint)
+                    if len(matched) >= 2:
+                        found.add(key)
+        return [key for key in arguments if key in found]

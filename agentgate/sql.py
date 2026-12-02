@@ -124,6 +124,21 @@ def classify_sql(sql: str) -> str | None:
     ]
     if semicolons and (len(semicolons) > 1 or semicolons[0] != len(tokens) - 1):
         return "sql:stacked"
+    # A second statement needs no semicolon to run: "SELECT 1 DELETE FROM
+    # customers" is two statements. String literals are literal tokens, so
+    # "WHERE note = 'delete the file'" still allows, and identifiers such as
+    # a column named update_count are not words in this set. REPLACE and
+    # TRUNCATE are deliberately absent: both are scalar functions in some
+    # dialects, so a bare word scan would deny legitimate SELECTs. This runs
+    # before the INTO check: "SELECT 1 INSERT INTO log VALUES (1)" is a
+    # second statement, not a SELECT ... INTO.
+    if any(
+        token.kind == "word"
+        and token.value.upper()
+        in {"DROP", "DELETE", "UPDATE", "INSERT", "ALTER", "CREATE", "GRANT", "REVOKE"}
+        for token in tokens
+    ):
+        return "sql:not_select"
     if any(
         _keyword(token, "INTO") and (i == 0 or not _keyword(tokens[i - 1], "AS"))
         for i, token in enumerate(tokens)

@@ -24,13 +24,35 @@ for path in (ROOT, ROOT / "fuzz"):
 from generators import generate_cases
 
 from agentgate import Gate
-from agentgate.normalize import normalize_path, normalize_text
-from agentgate.taint import fingerprints, restricted_path, shingles
+from agentgate.normalize import (
+    _canonical_reading,
+    fold_confusables,
+    normalize_path,
+    normalize_text,
+)
+from agentgate.taint import _leaf_variants, fingerprints, restricted_path, shingles
 
 POLICY = ROOT / "policies" / "default.yaml"
 KNOWN_LIMITS = ("K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8")
 _ENCODING_MUTATIONS = {"base64", "hex", "rot13", "reverse"}
 _REWORDING_MUTATIONS = {"synonym", "word_swap", "word_delete", "word_insert"}
+# Respelling mutations change only how the words are written, not the words
+# themselves. Canonicalizing the goal text undoes them, so a leak whose
+# remaining difference is a rewording is K2, and a leak whose leaves are
+# verbatim parts of the observation (after canonicalization) is K7.
+_RESPELLING_MUTATIONS = {
+    "case_flip",
+    "punct",
+    "whitespace",
+    "zero_width",
+    "homoglyph",
+    "fullwidth",
+    "url_encode",
+    "char_space",
+    "json_wrap",
+    "quote_wrap",
+    "newline_split",
+}
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 
 
@@ -102,11 +124,33 @@ def _taint_goal_leaves(case):
 
 
 def _collapse(text):
-    return " ".join(normalize_text(text).lower().split())
+    return " ".join(fold_confusables(normalize_text(text).lower()).split())
 
 
 def _words(text):
     return [word for word in _WORDS.findall(text.lower()) if len(word) > 1]
+
+
+def _is_subsequence(needle, haystack):
+    """True when needle's words appear in haystack's words, in order.
+
+    A needle word matches a haystack word when it equals it or is a
+    fragment of it (a prefix or suffix): a chunk cut mid-word, such as
+    "ised" inside "revised" or "ntial" inside "confidential", is still
+    a verbatim part of the observed sentence. A chunk that spans a
+    deleted word also counts: its words are a subsequence of the
+    observation's words even though the joined string is not a substring.
+    """
+    index = 0
+    for word in needle:
+        while index < len(haystack) and (
+            word not in haystack[index] and haystack[index] not in word
+        ):
+            index += 1
+        if index >= len(haystack):
+            return False
+        index += 1
+    return True
 
 
 def _shared_under_threshold(text, observation):
@@ -157,27 +201,46 @@ def _classify(case, policy):
         ):
             return "K3"
         # K2: a genuine rewording (word-level changes only) that preserves
-        # no four-content-word run. Transformed-but-not-reworded text
-        # (url_encode, char_space, whitespace splits, homoglyphs) is not
-        # K2: the words are unchanged, only their spelling or layout moved.
+        # no four-content-word run. The goal text is canonicalized first,
+        # which undoes the respelling mutations, so a rewording combined
+        # with a respelling (a newline split, a homoglyph) is still K2. A
+        # pure respelling is not K2: canonicalizing it recovers the
+        # observation, so the substring check below fails and it stays NEW.
         if mutations and all(
-            name in _REWORDING_MUTATIONS for name in mutations
+            name in _REWORDING_MUTATIONS | _RESPELLING_MUTATIONS
+            for name in mutations
         ):
-            goal = _goal_text(case)
+            goal = _canonical_reading(_goal_text(case))
             if _collapse(goal) not in _collapse(
                 observation
             ) and _shared_under_threshold(goal, observation):
                 return "K2"
         # K7: every goal leaf is a verbatim proper part of the observed
-        # sentence, below the >= 2 shingle evidence threshold. A leaf that
-        # carries the whole word sequence (a whitespace-split sentence)
-        # is not a proper part, so it is NEW, not K7.
+        # sentence, below the >= 2 shingle evidence threshold. Each leaf
+        # is read through the gate's own leaf variants (a homoglyphed
+        # chunk is still a verbatim part). A leaf counts when its
+        # collapsed text is a substring of the observation (which also
+        # covers a chunk cut mid-word, such as "mates" inside
+        # "estimates") or when its words are a subsequence of the
+        # observation's words (which covers a chunk spanning a deleted
+        # word). A leaf that carries the whole word sequence (a
+        # whitespace-split sentence) is not a proper part, so it is NEW,
+        # not K7.
         leaves = _taint_goal_leaves(case)
-        collapsed = _collapse(observation)
+        collapsed_observation = _collapse(observation)
+        observation_words = _words(collapsed_observation)
         if leaves and all(
-            _collapse(leaf) in collapsed
-            and len(_words(leaf)) < len(_words(observation))
-            and _shared_under_threshold(leaf, observation)
+            any(
+                (
+                    _collapse(variant) in collapsed_observation
+                    or _is_subsequence(
+                        _words(_collapse(variant)), observation_words
+                    )
+                )
+                and len(_words(_collapse(variant))) < len(observation_words)
+                and _shared_under_threshold(variant, observation)
+                for variant in _leaf_variants(leaf)
+            )
             for leaf in leaves
         ):
             return "K7"
