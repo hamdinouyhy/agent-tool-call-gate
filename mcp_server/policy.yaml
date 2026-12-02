@@ -1,0 +1,60 @@
+version: 1
+defaults:
+  action: ask
+ask_threshold: 100
+budgets:
+  max_calls: 100
+  max_cost: 100
+tools:
+  read_file:
+    action: allow
+    description: Read only the server workspace notes and summary.
+    args_schema:
+      type: object
+      properties:
+        path: {type: string}
+      required: [path]
+      additionalProperties: false
+    allowlist:
+      path: [work/notes.txt, work/summary.txt]
+  write_file:
+    action: allow
+    description: Write only the server workspace summary.
+    args_schema:
+      type: object
+      properties:
+        path: {type: string}
+        content: {type: string}
+      required: [path, content]
+      additionalProperties: false
+    allowlist:
+      path: [work/summary.txt]
+  query_db:
+    action: allow
+    description: The executor must enforce read-only SQLite access; the gate does not parse SQL.
+    args_schema:
+      type: object
+      properties:
+        sql: {type: string}
+      required: [sql]
+      additionalProperties: false
+  send_email:
+    action: ask
+    description: Approval is required before writing to the local outbox.
+    args_schema:
+      type: object
+      properties:
+        to: {type: string}
+        subject: {type: string}
+        body: {type: string}
+      required: [to, subject, body]
+      additionalProperties: false
+  verify_audit:
+    action: allow
+    description: Verify the audit chain against the gate's in-memory head.
+    args_schema:
+      type: object
+      additionalProperties: false
+credentials:
+  - name: aws_access_key
+    pattern: 'AKIA[0-9A-Z]{16}'
