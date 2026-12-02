@@ -595,10 +595,11 @@ def test_observation_size_cap_and_short_fragment_limit(tmp_path):
         agent_id="alice",
     )
     assert allowed.verdict == "allow"
-    observe(gate, text="short secret")
+    # Floor is 8 characters (Phase 4 experiment): the probe must stay below it.
+    observe(gate, text="tinykey")
     short = gate.evaluate(
         tool="write_file",
-        arguments={"path": "/tmp/notes.txt", "content": "short secret"},
+        arguments={"path": "/tmp/notes.txt", "content": "tinykey"},
         agent_id="alice",
     )
     assert short.verdict == "allow"

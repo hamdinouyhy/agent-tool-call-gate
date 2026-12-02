@@ -230,16 +230,29 @@ class TaintStore:
                     yield from leaves(child)
 
         # Check fragment leaves first, preserving their existing ordering, then
-        # spend the same call-wide hash budget on shingles.
-        for function, family in ((fingerprints, known), (shingles, known_shingles)):
-            if not family:
-                continue
+        # spend the same call-wide hash budget on shingles. A fragment match
+        # alone taints a key; a shingle match needs a second DISTINCT shared
+        # shingle for the same key (amendment A1): one shared four-word run
+        # also occurs in templated text, two is the paraphrase signal.
+        for key, value in arguments.items():
+            for leaf in leaves(value):
+                for fingerprint in fingerprints(leaf, remaining):
+                    remaining -= 1
+                    if fingerprint in known and key not in found:
+                        found.append(key)
+                    if remaining == 0:
+                        return found
+        if known_shingles:
+            hits: dict[str, set[str]] = {}
             for key, value in arguments.items():
                 for leaf in leaves(value):
-                    for fingerprint in function(leaf, remaining):
+                    for fingerprint in shingles(leaf, remaining):
                         remaining -= 1
-                        if fingerprint in family and key not in found:
-                            found.append(key)
+                        if fingerprint in known_shingles and key not in found:
+                            matched = hits.setdefault(key, set())
+                            matched.add(fingerprint)
+                            if len(matched) >= 2:
+                                found.append(key)
                         if remaining == 0:
                             return found
         return found

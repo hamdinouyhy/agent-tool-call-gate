@@ -267,11 +267,24 @@ class AuditLog:
                 ts,
             )
             self._evict("taint_shingles", agent_id)
+            self._prune_shingles(agent_id)
             self._connection.execute("COMMIT")
         except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise AuditError("could not store taint") from exc
+
+    def _prune_shingles(self, agent_id: str) -> None:
+        # Amendment A2: shingles never outlive the fragment window. Drop
+        # shingles older than the oldest surviving fragment for the agent,
+        # so a call whose fragments fully aged out is not still detectable
+        # through shingles. If the agent has no surviving fragments the
+        # subquery is NULL and nothing is deleted.
+        self._connection.execute(
+            "DELETE FROM taint_shingles WHERE agent_id=? AND ts < "
+            "(SELECT MIN(ts) FROM taint WHERE agent_id=?)",
+            (agent_id, agent_id),
+        )
 
     def _insert_fingerprints(
         self,
@@ -342,6 +355,7 @@ class AuditLog:
                     table, column, agent_id, call_id, source, unique, ts
                 )
                 changes[f"added_{family}"] = unique
+            self._prune_shingles(agent_id)
             details = {"actor": actor, "reason": reason, "source": source, **changes}
             row = {
                 "seq": self._seq + 1,

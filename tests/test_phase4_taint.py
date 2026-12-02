@@ -389,3 +389,48 @@ def test_correction_rolls_back_taint_and_audit_together_on_insert_failure(tmp_pa
     assert gate.audit.verify().ok
     assert write(gate, ORIGINAL).verdict == "deny"
     gate.close()
+
+
+def test_single_shared_shingle_allows_but_two_distinct_shared_shingles_deny(tmp_path):
+    # Amendment A1: one shared 4-word run is weak evidence (templated
+    # prefixes share it); two distinct shared runs is the paraphrase signal.
+    one_shared = "Amber falcons guard ancient ships sail distant oceans today."
+    two_shared = "Amber falcons guard ancient maritime ships sail distant oceans."
+    original = set(taint.shingles(ORIGINAL, 200))
+    assert len(set(taint.shingles(one_shared, 200)) & original) == 1
+    assert len(set(taint.shingles(two_shared, 200)) & original) == 2
+    assert not set(taint.fingerprints(one_shared, 200)) & set(
+        taint.fingerprints(ORIGINAL, 200)
+    )
+    assert not set(taint.fingerprints(two_shared, 200)) & set(
+        taint.fingerprints(ORIGINAL, 200)
+    )
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    observe(gate, text=ORIGINAL)
+    assert write(gate, one_shared).verdict == "allow"
+    denied = write(gate, two_shared)
+    assert denied.verdict == "deny"
+    assert denied.reasons == ["tainted_content:arguments.content"]
+    gate.close()
+
+
+def test_shingle_retention_follows_fragment_eviction(tmp_path):
+    # Amendment A2: a call whose fragments fully age out loses its
+    # shingles too. The old line's last shingle ("item 000 private
+    # content") carries no batch number, so later batches legitimately
+    # re-store it; with the A1 threshold of two distinct shared shingles
+    # that single shared run must not taint the write.
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    first_call_id = None
+    for batch in range(11):
+        lines = "\n".join(
+            f"Confidential batch {batch:02} item {i:03} has private content"
+            for i in range(205)
+        )
+        read = observe(gate, text=lines)
+        if first_call_id is None:
+            first_call_id = read.call_id
+    assert not [row for row in gate.audit.shingle_rows() if row[1] == first_call_id]
+    old = "Confidential batch 00 item 000 has private content"
+    assert write(gate, old).verdict == "allow"
+    gate.close()

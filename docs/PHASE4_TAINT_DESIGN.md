@@ -50,10 +50,9 @@ Shingles:
   sentence boundaries).
 - A shingle is stored as the SHA-256 hex of its four words joined by
   single spaces. Raw text is never stored.
-- Match threshold: **>= 1 matching shingle** in the candidate text.
-  Rationale: four consecutive content words are distinctive once
-  function words are removed; generic phrases collapse to fewer than
-  four content words and cannot match.
+- Match threshold: **>= 2 distinct matching shingles per top-level
+  argument key** (amended by A1 below; originally >= 1, revised on the
+  measured templated-prefix evidence).
 
 Storage:
 
@@ -271,3 +270,50 @@ list and bounded storage and matching described above. It still misses a fully
 reworded passage that preserves no four-content-word run. Corrections replace
 an observed call's fingerprints and append the hash-only correction record in
 the same SQLite transaction; ordinary re-observation continues to union taint.
+
+## Amendments (measured, 2 Dec 2026)
+
+Implementation exposed two conflicts with unchanged Phase 3 tests. The
+design is revised here, with the measured evidence, instead of touching
+either legacy expectation.
+
+### A1. Shingle match threshold: >= 2 DISTINCT matching shingles per top-level argument key
+
+Original section (a) said >= 1 matching shingle. Measured against the
+Phase 3 cap test (`test_observation_fragment_caps_and_oldest_eviction`):
+the over-cap line "Confidential batch 10 item 200 has private content"
+shares exactly ONE stored shingle ("confidential batch 10 item") with
+stored lines, because templated text shares a 4-word prefix. A single
+shared run is weak evidence. The threshold is now >= 2 distinct matching
+shingles per top-level argument key; fragments are unchanged (>= 1).
+All pre-registered paraphrase cases share >= 3 shingles, so they still
+deny. Cost, recorded: an observation with fewer than 5 content words
+yields at most 1 shingle and gets no shingle protection; fragments still
+cover its verbatim copies at or above the floor.
+
+### A2. Shingle retention window is tied to the fragment window
+
+Measured in the same test: the evicted line "Confidential batch 00 item
+000 has private content" had 0 fragment matches but 4 shingle matches.
+Shingle dedup within an observation kept the shingle table at 1661 rows,
+under the 2000 cap, so nothing ever evicted there and evicted
+observations stayed detectable via shingles. New rule: after fragment
+eviction in `replace_taint` (and after the replacement in
+`correct_taint`), delete shingles for the agent with `ts` older than the
+oldest surviving fragment `ts` for that agent (`ts < (SELECT MIN(ts)
+FROM taint WHERE agent_id=?)`; if the agent has no surviving fragments
+the subquery is NULL and nothing is deleted). A call whose fragments
+fully age out loses its shingles too, so the two families' lifetimes
+stay consistent, which is what the cap test pins. Known consequence: an
+observation that produced shingles but no fragments (short text below
+the floor with >= 4 content words) is pruned once the fragment window
+moves past its timestamp.
+
+### A3. Floor 8 moves one legacy probe, not its expectation
+
+`test_observation_size_cap_and_short_fragment_limit` probes the floor
+with "short secret" (12 characters), which is below the old floor 16 but
+above the new floor 8. The probe moves to "tinykey" (7 characters); the
+expectation (a below-floor fragment is untracked, so the write allows)
+is unchanged, as is the 64 KiB half of that test. The floor-8 pin test
+in `tests/test_phase4_taint.py` already pins the new boundary.
