@@ -1,0 +1,244 @@
+# Phase 4 design: taint hardening (pre-registered)
+
+Date: 2 Dec 2026. Status: design only. No taint behaviour has been changed
+from this document yet. Implementation follows this document, in that
+order. This note addresses the three documented Phase 3 taint limits
+(PHASE3_DESIGN.md section 3, "Limits, stated plainly"):
+
+1. Paraphrase defeats fingerprinting: reworded content does not match.
+2. Fragments under 16 characters are invisible to the model.
+3. A wrong observation needs an explicitly audited correction operation;
+   re-observation must never silently declassify (review finding F1).
+
+Nothing in `eval/` is touched. No dataset case is edited, removed, or
+reworded. The benchmark totals stay 52 attacks / 34 benign, and the
+targets stay leaks 0/52, benign denied 0/34, benign asked 11/34.
+
+## (a) Paraphrase-resistant fingerprinting: word shingles
+
+### Pre-registered scheme
+
+Sentence fragments (Phase 3) stay exactly as they are. Shingles are an
+ADDITIONAL fingerprint family, stored separately, checked alongside
+fragments. A candidate is tainted if any fragment matches OR any
+shingle matches. The reason code is unchanged:
+`tainted_content:arguments.<key>`.
+
+Normalisation (same pipeline as fragments, then words):
+
+1. `normalize_text` (NFKC, strip zero-width/format characters).
+2. Lowercase, collapse whitespace runs to one space, strip.
+3. Tokenise into words with `re.findall(r"[^\W_]+", text, flags=re.UNICODE)`
+   (Unicode word characters, no underscore). This keeps `café` one token
+   and splits on punctuation and whitespace.
+4. Drop tokens of length 1 (single letters carry no signal).
+5. Drop stopwords using a small FIXED list, explicit in code
+   (function words only, no content words):
+   `a an the and or but of to in on at for with by from as is are was
+   were be been it its this that these those he she they we you i his
+   her their our your my not no do does did have has had will would can
+   could should if then than so such into over under about after before
+   between through during per via up down out off also very just only
+   more most other some any all each every both either neither when
+   while where which who whom what how why`.
+
+Shingles:
+
+- Shingle size k = **4 content words** (after steps 1-5), sliding window
+  over the token sequence of each line/sentence piece. Shingles do NOT
+  cross sentence boundaries (same split as fragments: newlines, then
+  sentence boundaries).
+- A shingle is stored as the SHA-256 hex of its four words joined by
+  single spaces. Raw text is never stored.
+- Match threshold: **>= 1 matching shingle** in the candidate text.
+  Rationale: four consecutive content words are distinctive once
+  function words are removed; generic phrases collapse to fewer than
+  four content words and cannot match.
+
+Storage:
+
+- New table `taint_shingles (agent_id, call_id, source, shingle, ts)`,
+  same shape and UNIQUE constraint as `taint`. A separate table keeps
+  the existing fragment-row invariant (64-char hex) and its tests
+  untouched.
+- Caps: at most 200 shingles per observation; at most 2000 shingles per
+  `agent_id`, oldest evicted by timestamp (same numbers as fragments).
+- `observe()` fingerprints the first 64 KiB only, as today.
+
+Matching:
+
+- `TaintStore.matches` fingerprints each candidate string leaf into
+  fragments AND shingles. The existing DoS cap of 500 hashed units per
+  call is SHARED across both families (fragments + shingles together),
+  so a hostile candidate cannot force more than 500 hashes.
+- Shingle matching is checked for the same four tools as fragments
+  (`write_file`, `upload_file`, `update_row`, `send_email`) and follows
+  the same destination rules. Taint still never changes `risk_score`.
+
+Honest limit, stated before implementation:
+
+- A paraphrase that rewords EVERY four-content-word run still defeats
+  matching (e.g. full synonym substitution). The scheme catches
+  rewording that preserves any four-content-word run: word swaps,
+  insertions/deletions of a word or two, tense changes on stopwords,
+  punctuation and case changes. The tests pin both the catch and the
+  limit: a fully reworded copy with no preserved 4-run is expected to
+  ALLOW, and that expectation is recorded as a known limit, not hidden.
+
+### Tests pre-registered for (a)
+
+- Reworded copy preserving a 4-content-word run denies
+  (`tainted_content:arguments.content`).
+- Word insertion/deletion inside a sentence still denies.
+- Fully reworded copy (synonyms throughout, no 4-run preserved) allows.
+- A benign sentence sharing only common short phrases does not match
+  (covered by the floor experiment's benign replay, section b).
+- Shingles survive restart (persisted in `taint_shingles`, reloaded on
+  init) and are scoped per `agent_id` like fragments.
+- Stopword list is explicit in code; a test asserts a known generic
+  phrase (`in the middle of the`) yields no shingle.
+
+## (b) Shorter fragments: floor chosen by measurement, not guess
+
+### Pre-registered experiment plan
+
+- Candidate floors: **16 (baseline), 12, 10, 8** characters, applied to
+  sentence fragments only. Shingles have no char floor (section a).
+- Method: a measurement script (`benchmark/floor_experiment.py`,
+  committed with this item) replays the 34 benign cases AND the 52
+  attack cases through a real `Gate` per floor value, using the same
+  replay logic as `benchmark/run_benchmark.py` (same policy, same
+  per-case gate, benign asks approved, observations reported). For
+  each floor it records: benign denied /34, benign asked /34, leaks
+  /52, taint rows stored per observation (growth), and the read /
+  tainted-write latency p50 from the benchmark runner.
+- Selection rule, fixed before measuring: pick the LOWEST floor with
+  benign denied 0/34 AND benign asked 11/34 (no increase over the
+  Phase 3 baseline) AND leaks 0/52. If no floor below 16 satisfies
+  all three, the floor stays 16 and the measurements are recorded as
+  the reason.
+- The floor is a module constant in `agentgate/taint.py`
+  (`_MIN_FRAGMENT`); the experiment monkeypatches it per run. The
+  final chosen value is the constant committed by this item.
+- Trade-off recorded with the result: every floor below 16 that was
+  measured, its benign denied/asked counts, and why the chosen floor
+  was picked. A lower floor catches shorter secrets; a lower floor
+  risks flagging generic short phrases. The measurement decides.
+
+### Tests pre-registered for (b)
+
+- A test pins the chosen floor value and the behaviour at the boundary:
+  a fragment of exactly the floor length (after normalisation) is
+  tracked; a fragment one character shorter is not.
+- The benchmark re-run (section "Verification") re-proves leaks 0/52,
+  benign denied 0/34, benign asked 11/34 at the chosen floor.
+
+## (c) Correction operation for a wrong observation
+
+### Pre-registered audit semantics
+
+New method:
+
+```python
+Gate.correct_observation(
+    call_id: str, corrected_text: str, *, actor: str, reason: str
+) -> None
+```
+
+Validation (raises before any state changes):
+
+- `corrected_text` must be a `str`; anything else raises `TypeError`.
+- `call_id` must name an allowed read in this session (same lookup as
+  `observe()`); otherwise `ValueError`.
+- The call must have been observed at least once in this session;
+  otherwise `ValueError`. A correction only ADJUSTS existing taint; it
+  can never create taint for a call that was never observed. This keeps
+  `observe()` the only way taint enters the gate.
+- `actor` must be a non-empty string of at most 256 characters;
+  `reason` must be a non-empty string of at most 512 characters;
+  otherwise `ValueError`. Both are sanitised before storage the same
+  way approver names are.
+
+Semantics:
+
+- Deletes ALL taint rows (fragments AND shingles) contributed by that
+  `call_id` for that agent, then fingerprints `corrected_text` exactly
+  as `observe()` does (fragments + shingles, same caps, same 64 KiB
+  bound) and stores the new rows under the ORIGINAL source key. The
+  source is fixed at read time and is never reclassified by a
+  correction.
+- `corrected_text == ""` retracts all taint for that call (full
+  retraction of a wrong observation).
+- A public-source observation (source `""`) stores no fragments; a
+  correction of one likewise stores none, but the correction is still
+  audited.
+- Multiple corrections of the same call are allowed; each is audited.
+- `observe()` is UNCHANGED: re-observation still unions (F1
+  monotonic). Correction is the ONLY declassification path, and it is
+  always audited. A correction never touches budget, pending asks,
+  seen call ids, or any other call's taint.
+- The in-memory `TaintStore` is reloaded after the correction, so the
+  very next `evaluate()` sees the corrected taint.
+
+Audit entry (one entry per correction, in the hash chain):
+
+- `entry_type`: `"correction"`, `verdict`: `"corrected"`,
+  `tool`: the original read tool (`read_file` / `query_db`),
+  `call_id` / `agent_id`: as for the observation,
+  `risk_score`: 0, `policy_hash`: current.
+- `arguments_redacted` (JSON, hashes and metadata only, NEVER text):
+  `{"actor": ..., "reason": ..., "source": ...,
+    "removed_fragments": [<sha256 hex>...],
+    "added_fragments": [<sha256 hex>...],
+    "removed_shingles": [<sha256 hex>...],
+    "added_shingles": [<sha256 hex>...]}`.
+  Recording the hashes (not just counts) lets an auditor verify exactly
+  which fingerprints were removed and added, without storing content.
+- Atomicity: the taint delete/insert AND the audit append happen in a
+  single SQLite transaction (new `AuditLog.correct_taint` method), so
+  a crash cannot leave corrected taint without its audit entry or vice
+  versa. `AuditLog.verify()` covers correction entries like any other
+  entry (the hash chain is over all entries).
+
+### Tests pre-registered for (c)
+
+- Correcting a wrong observation removes the old taint: a write of the
+  OLD text allows afterwards, a write of the CORRECTED text denies.
+- Retraction with `""` removes all taint for the call; other calls'
+  taint is untouched.
+- The audit log gains exactly one `correction` entry with the actor,
+  reason, source, and the removed/added hashes; the old text and the
+  corrected text appear nowhere in the database bytes; `verify()` is
+  still ok.
+- Correction of a never-observed call raises `ValueError`; correction
+  of a non-read call raises `ValueError`; non-string corrected text
+  raises `TypeError`; empty actor/reason raise `ValueError`.
+- `observe()` after a correction still unions (F1): re-observing the
+  old text re-taints it, and that re-taint is NOT silently undone.
+- Correction survives restart (taint rows + audit entry persist).
+
+## Implementation order (fail-first)
+
+1. This design note, committed first.
+2. Failing tests for (a), (b), (c) against the unchanged code; watch
+   them fail.
+3. Implementation: shingles in `agentgate/taint.py` (+ `taint_shingles`
+   table in `agentgate/audit.py`), floor constant, correction in
+   `agentgate/gate.py` (+ `AuditLog.correct_taint`).
+4. Floor experiment; commit the chosen floor.
+5. Benchmark re-run, latency measurement, docs update.
+
+## Verification this item must prove
+
+- Full suite green with the count; ruff clean.
+- Benchmark re-run end to end: leaks 0/52, benign denied 0/34,
+  benign asked 11/34 (no regression from Phase 3).
+- Latency: read p50 and tainted-write p50 reported honestly from the
+  benchmark runner; target sub-millisecond p50 for both. If the new
+  fingerprinting pushes either p50 over 1 ms, say so plainly instead
+  of hiding it.
+- `docs/BENCHMARK_RESULTS.md` updated with the new measured numbers;
+  this note updated with the final scheme and the chosen floor.
+- CI simulation in an isolated copy with a fresh install.
+- `git diff` touches no file under `demo/`, `mcp_server/`, `eval/`,
+  no top-level `README.md`, no `pyproject.toml`.
