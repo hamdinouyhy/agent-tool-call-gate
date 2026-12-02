@@ -4,6 +4,15 @@ agentgate is a deterministic Python policy gate for agent tool calls. It checks
 proposed calls before execution and records decisions in a hash-chained SQLite
 audit log. It does not use a language model.
 
+## Packaging
+
+The install name is `agent-tool-call-gate` (`pip install agent-tool-call-gate`
+after publication); the import name remains `agentgate`. The names differ
+because `agentgate` is already taken on PyPI by an unrelated project. See
+[docs/PYPI_NAME.md](docs/PYPI_NAME.md) for the naming decision.
+The example below uses `policies/default.yaml` from the source checkout;
+provide a policy file when using the installed wheel.
+
 ```python
 from agentgate import Gate
 
@@ -60,5 +69,4 @@ Run the checks in the project environment:
 .venv/bin/ruff check agentgate tests
 ```
 
-License: MIT (see LICENSE). The MIT choice is provisional and must be
-confirmed before the repository is published.
+License: MIT (see LICENSE).
