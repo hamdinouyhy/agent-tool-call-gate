@@ -242,3 +242,32 @@ Audit entry (one entry per correction, in the hash chain):
 - CI simulation in an isolated copy with a fresh install.
 - `git diff` touches no file under `demo/`, `mcp_server/`, `eval/`,
   no top-level `README.md`, no `pyproject.toml`.
+
+## Results
+
+The floor experiment replayed all 52 attacks and 34 benign cases with the
+benchmark runner's per-case gates and observation handling. It measured 20
+reported observations; row counts are the stored rows at the end of each
+case. The latency columns are the runner's gate p50 in milliseconds, using
+200 paired calls for reads and tainted writes at each floor.
+
+| Floor | Benign denied /34 | Benign asked /34 | Leaks /52 | Fragment rows | Shingle rows | Rows / observation (mean; max) | Read p50 ms | Tainted-write p50 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 0 | 11 | 0 | 10 | 25 | 1.75; 5 | 0.5577 | 0.9827 |
+| 12 | 0 | 11 | 0 | 10 | 25 | 1.75; 5 | 0.6031 | 0.8718 |
+| 10 | 0 | 11 | 0 | 10 | 25 | 1.75; 5 | 0.9268 | 0.6952 |
+| 8 | 0 | 11 | 0 | 10 | 25 | 1.75; 5 | 0.6227 | 1.1866 |
+
+**Chosen floor: 8 characters.** Every floor met the pre-registered verdict
+thresholds, so the lowest qualifies. The floor-8 tainted-write p50 exceeded
+1 ms in this experiment. These cases had the same stored-row counts at all
+four floors; their results do not establish false-positive rates for other
+short phrases. Lowering the floor catches shorter verbatim fragments but can
+also make shared short phrases match.
+
+The final fingerprint scheme keeps sentence fragments and adds SHA-256 hashes
+of four consecutive content words within a sentence, with the fixed stopword
+list and bounded storage and matching described above. It still misses a fully
+reworded passage that preserves no four-content-word run. Corrections replace
+an observed call's fingerprints and append the hash-only correction record in
+the same SQLite transaction; ordinary re-observation continues to union taint.

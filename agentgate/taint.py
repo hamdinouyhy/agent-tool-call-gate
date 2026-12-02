@@ -13,7 +13,7 @@ from .normalize import normalize_path, normalize_text
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
-_MIN_FRAGMENT = 16
+_MIN_FRAGMENT = 8
 _STOPWORDS = frozenset(
     [
         "a",

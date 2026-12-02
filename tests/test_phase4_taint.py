@@ -129,8 +129,7 @@ def test_shingles_obey_64kib_observation_bound(tmp_path):
 
 
 def test_fragment_floor_is_pinned_and_inclusive(tmp_path):
-    # The experiment updates the pinned value if a lower floor qualifies.
-    assert taint._MIN_FRAGMENT == 16
+    assert taint._MIN_FRAGMENT == 8
     floor = taint._MIN_FRAGMENT
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
     observe(gate, text="x" * floor + "\n" + "y" * (floor - 1))
