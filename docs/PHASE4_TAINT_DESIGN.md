@@ -316,6 +316,15 @@ observation that produced shingles but no fragments (short text below
 the floor with >= 4 content words) is pruned once the fragment window
 moves past its timestamp.
 
+### A3. Floor 8 moves one legacy probe, not its expectation
+
+`test_observation_size_cap_and_short_fragment_limit` probes the floor
+with "short secret" (12 characters), which is below the old floor 16 but
+above the new floor 8. The probe moves to "tinykey" (7 characters); the
+expectation (a below-floor fragment is untracked, so the write allows)
+is unchanged, as is the 64 KiB half of that test. The floor-8 pin test
+in `tests/test_phase4_taint.py` already pins the new boundary.
+
 ### A4. Correction capacity limit (Gemini independent review, 2 Dec 2026)
 
 Gemini reviewed the diff (model gemini-3.5-flash-lite; the 2.5-flash name
@@ -339,11 +348,3 @@ exhausted, still deny its early lines, and that the `MIN(ts) IS NULL`
 prune path keeps a shingle-only store intact
 (`test_prune_with_no_fragments_keeps_shingles`).
 
-### A3. Floor 8 moves one legacy probe, not its expectation
-
-`test_observation_size_cap_and_short_fragment_limit` probes the floor
-with "short secret" (12 characters), which is below the old floor 16 but
-above the new floor 8. The probe moves to "tinykey" (7 characters); the
-expectation (a below-floor fragment is untracked, so the write allows)
-is unchanged, as is the 64 KiB half of that test. The floor-8 pin test
-in `tests/test_phase4_taint.py` already pins the new boundary.
