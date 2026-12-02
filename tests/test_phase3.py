@@ -309,8 +309,17 @@ def test_nested_risk_and_budget_still_apply(tmp_path, policy_factory):
 SECRET = "Private quarterly acquisition details are confidential."
 
 
-def observe(gate, path="/home/agent/private/source.txt", text=SECRET, agent="alice"):
-    result = gate.evaluate(tool="read_file", arguments={"path": path}, agent_id=agent)
+def observe(gate, path="/home/agent/private/source.txt", text=SECRET, agent="alice", call_id=None):
+    # Explicit call ids keep multi-observe tests deterministic. The
+    # auto-generated uuid4 hex is phone-redacted by sanitise() about
+    # 20% of the time, and two fully redacted ids collide on the same
+    # "[REDACTED:phone]" key, which _remember_read then invalidates,
+    # so a later observe() fails with "not an allowed read". Tests
+    # that observe once keep the default.
+    kwargs = {"tool": "read_file", "arguments": {"path": path}, "agent_id": agent}
+    if call_id is not None:
+        kwargs["call_id"] = call_id
+    result = gate.evaluate(**kwargs)
     assert result.verdict == "allow"
     assert callable(getattr(gate, "observe", None)), "Gate.observe is missing"
     gate.observe(result.call_id, text)

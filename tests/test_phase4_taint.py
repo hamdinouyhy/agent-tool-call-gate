@@ -110,7 +110,7 @@ def test_shingle_caps_per_observation_and_agent_evict_oldest(tmp_path):
             f"secret{batch:02} item{i:03} unique{i:03} restricted{i:03}"
             for i in range(205)
         )
-        observe(gate, text=lines)
+        observe(gate, text=lines, call_id=f"shingle-cap-{batch:02d}")
         rows = shingles(gate)
         assert len(rows) == min((batch + 1) * 200, 2000)
     stored = {row[3] for row in rows}
@@ -428,7 +428,7 @@ def test_shingle_retention_follows_fragment_eviction(tmp_path):
             f"Confidential batch {batch:02} item {i:03} has private content"
             for i in range(205)
         )
-        read = observe(gate, text=lines)
+        read = observe(gate, text=lines, call_id=f"shingle-retention-{batch:02d}")
         if first_call_id is None:
             first_call_id = read.call_id
     assert not [row for row in gate.audit.shingle_rows() if row[1] == first_call_id]
@@ -449,11 +449,12 @@ def test_correction_at_capacity_truncates_without_evicting_other_calls(tmp_path)
             f"Confidential batch {batch:02} item {i:03} has private content"
             for i in range(200)
         )
-        observe(gate, text=lines)
+        observe(gate, text=lines, call_id=f"correction-cap-{batch:02d}")
     single = gate.evaluate(
         tool="read_file",
         arguments={"path": "/home/agent/private/source.txt"},
         agent_id="alice",
+        call_id="correction-cap-single",
     )
     gate.observe(single.call_id, "alpha beta gamma delta epsilon zeta eta theta")
     assert len(gate.audit.taint_rows()) == 2000
