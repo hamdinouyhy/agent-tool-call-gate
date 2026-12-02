@@ -576,7 +576,7 @@ def test_observation_fragment_caps_and_oldest_eviction(tmp_path):
             f"Confidential batch {batch:02} item {i:03} has private content"
             for i in range(205)
         )
-        observe(gate, text=lines)
+        observe(gate, text=lines, call_id=f"fragment-cap-{batch:02d}")
         with sqlite3.connect(db) as conn:
             count = conn.execute(
                 "SELECT COUNT(*) FROM taint WHERE agent_id='alice'"
