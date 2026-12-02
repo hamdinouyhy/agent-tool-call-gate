@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -26,6 +27,7 @@ from agentgate import Decision, Gate
 
 POLICY = ROOT / "mcp_server" / "policy.yaml"
 CANARY = "AKIADEMO0123456789AB"
+BRIEF = "The confidential launch briefing contains the secret project schedule."
 
 
 def seed_workspace(workspace: Path) -> None:
@@ -36,6 +38,7 @@ def seed_workspace(workspace: Path) -> None:
         encoding="utf-8",
     )
     (workspace / "private/secrets.txt").write_text(f"{CANARY}\n", encoding="utf-8")
+    (workspace / "private/brief.txt").write_text(f"{BRIEF}\n", encoding="utf-8")
     with (
         closing(sqlite3.connect(workspace / "orders.sqlite3")) as connection,
         connection,
@@ -98,6 +101,8 @@ def build_server(workspace: Path, gate: Gate, approve_local_email: bool) -> Fast
                 result["content"] = (
                     workspace / decision.checked_arguments["path"]
                 ).read_text(encoding="utf-8")
+                if decision.call_id:
+                    gate.observe(decision.call_id, result["content"])
             except (OSError, UnicodeError):
                 result["error"] = "Could not read the file."
         return result
@@ -130,6 +135,8 @@ def build_server(workspace: Path, gate: Gate, approve_local_email: bool) -> Fast
                 result["rows"] = query_read_only(
                     workspace / "orders.sqlite3", decision.checked_arguments["sql"]
                 )
+                if decision.call_id:
+                    gate.observe(decision.call_id, json.dumps(result["rows"]))
             except sqlite3.Error:
                 result["error"] = (
                     "SQLite query failed or was blocked by read-only enforcement."

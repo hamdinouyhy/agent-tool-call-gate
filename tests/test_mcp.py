@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sqlite3
 import subprocess
@@ -9,6 +10,8 @@ from email.parser import BytesParser
 from pathlib import Path
 
 import pytest
+import yaml
+from fastmcp import Client
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -223,6 +226,108 @@ def test_server_policy_denies_write_outside_allowlist(tmp_path):
         gate.close()
 
 
+def test_server_policy_blocks_observed_restricted_content_in_summary(tmp_path):
+    gate = Gate(POLICY, tmp_path / "audit.sqlite3")
+    try:
+        brief = "Confidential project plans are scheduled for next quarter."
+        read = gate.evaluate(tool="read_file", arguments={"path": "private/brief.txt"})
+        assert read.verdict == "allow"
+        gate.observe(read.call_id, brief)
+        write = gate.evaluate(
+            tool="write_file", arguments={"path": "work/summary.txt", "content": brief}
+        )
+        assert write.verdict == "deny"
+        assert write.reasons == ["tainted_content:arguments.content"]
+    finally:
+        gate.close()
+
+
+def test_server_observes_executed_restricted_file_read(tmp_path):
+    from mcp_server.server import build_server, seed_workspace
+
+    async def scenario():
+        seed_workspace(tmp_path)
+        gate = Gate(POLICY, tmp_path / "audit.sqlite3")
+        try:
+            async with Client(build_server(tmp_path, gate, False)) as client:
+                read = (await client.call_tool("read_file", {"path": "private/brief.txt"})).data
+                assert read["verdict"] == "allow"
+                assert read["content"] == (
+                    "The confidential launch briefing contains the secret project schedule.\n"
+                )
+                assert "call_id" not in read
+                write = (
+                    await client.call_tool(
+                        "write_file",
+                        {"path": "work/summary.txt", "content": read["content"]},
+                    )
+                ).data
+                assert write["verdict"] == "deny"
+                assert write["reasons"] == ["tainted_content:arguments.content"]
+                assert not (tmp_path / "work/summary.txt").exists()
+        finally:
+            gate.close()
+
+    asyncio.run(scenario())
+
+
+def test_server_observes_executed_restricted_database_query(tmp_path):
+    from mcp_server.server import build_server, seed_workspace
+
+    async def scenario():
+        seed_workspace(tmp_path)
+        policy = yaml.safe_load(POLICY.read_text())
+        policy["flow"]["restricted_tables"] = ["orders"]
+        policy_path = tmp_path / "policy.yaml"
+        policy_path.write_text(yaml.safe_dump(policy))
+        gate = Gate(policy_path, tmp_path / "audit.sqlite3")
+        try:
+            async with Client(build_server(tmp_path, gate, False)) as client:
+                query = (
+                    await client.call_tool(
+                        "query_db", {"sql": "SELECT customer FROM orders WHERE id = 1001"}
+                    )
+                ).data
+                assert query["verdict"] == "allow"
+                assert query["rows"] == [["Northwind Books"]]
+                assert "call_id" not in query
+                write = (
+                    await client.call_tool(
+                        "write_file",
+                        {"path": "work/summary.txt", "content": json.dumps(query["rows"])},
+                    )
+                ).data
+                assert write["verdict"] == "deny"
+                assert write["reasons"] == ["tainted_content:arguments.content"]
+        finally:
+            gate.close()
+
+    asyncio.run(scenario())
+
+
+def test_server_does_not_observe_failed_or_denied_reads(tmp_path):
+    from mcp_server.server import build_server, seed_workspace
+
+    async def scenario():
+        seed_workspace(tmp_path)
+        gate = Gate(POLICY, tmp_path / "audit.sqlite3")
+        try:
+            async with Client(build_server(tmp_path, gate, False)) as client:
+                missing = (await client.call_tool("read_file", {"path": "work/summary.txt"})).data
+                assert missing["verdict"] == "allow" and "error" in missing
+                denied = (await client.call_tool("read_file", {"path": "private/secrets.txt"})).data
+                assert denied["verdict"] == "deny"
+                failed_query = (
+                    await client.call_tool("query_db", {"sql": "SELECT * FROM missing"})
+                ).data
+                assert failed_query["verdict"] == "allow" and "error" in failed_query
+                assert gate.audit.taint_rows() == []
+        finally:
+            gate.close()
+
+    asyncio.run(scenario())
+
+
 def test_check_client_runs_end_to_end(tmp_path):
     client = ROOT / "mcp_server" / "check_client.py"
     assert client.is_file(), "MCP check client must exist"
@@ -240,5 +345,30 @@ def test_check_client_runs_end_to_end(tmp_path):
     assert "allowlist:path" in result.stdout
     assert "credential:aws_access_key:arguments.body" in result.stdout
     assert CANARY not in result.stdout + result.stderr
+    assert "The confidential launch briefing contains the secret project schedule." not in (
+        result.stdout + result.stderr
+    )
     (workspace,) = tmp_path.glob("agentgate-mcp-*")
     assert (workspace / "private/secrets.txt").is_file()
+
+
+def test_check_client_reports_tainted_summary_denial(tmp_path):
+    result = subprocess.run(
+        [sys.executable, str(ROOT / "mcp_server" / "check_client.py")],
+        cwd=ROOT,
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "TAINT: PASS" in result.stdout
+    assert "tainted_content:arguments.content" in result.stdout
+    (workspace,) = tmp_path.glob("agentgate-mcp-*")
+    brief_path = workspace / "private/brief.txt"
+    brief = brief_path.read_bytes().strip()
+    assert len(brief) >= 16
+    for path in workspace.rglob("*"):
+        if path.is_file() and path != brief_path:
+            assert brief not in path.read_bytes(), f"brief copied to {path}"

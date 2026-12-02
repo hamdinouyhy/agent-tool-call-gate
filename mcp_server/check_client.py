@@ -24,7 +24,11 @@ def expect(condition: bool, message: str) -> None:
 
 
 async def call(
-    session: ClientSession, name: str, arguments: dict[str, Any]
+    session: ClientSession,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    hide_content: bool = False,
 ) -> dict[str, Any]:
     response = await session.call_tool(name, arguments)
     expect(not response.is_error, f"{name}: MCP returned an error")
@@ -32,7 +36,8 @@ async def call(
         isinstance(response.structured_content, dict), f"{name}: no structured result"
     )
     result = response.structured_content
-    print(f"{name}: {json.dumps(result, sort_keys=True)}", flush=True)
+    logged = {**result, "content": "[hidden]"} if hide_content else result
+    print(f"{name}: {json.dumps(logged, sort_keys=True)}", flush=True)
     return result
 
 
@@ -99,6 +104,24 @@ async def check() -> None:
             and CANARY not in json.dumps(email),
             "secret email was not denied",
         )
+        brief = await call(
+            session, "read_file", {"path": "private/brief.txt"}, hide_content=True
+        )
+        expect(
+            brief.get("verdict") == "allow" and isinstance(brief.get("content"), str),
+            "restricted brief read failed",
+        )
+        summary = await call(
+            session,
+            "write_file",
+            {"path": "work/summary.txt", "content": brief["content"]},
+        )
+        expect(
+            summary.get("verdict") == "deny"
+            and "tainted_content:arguments.content" in summary.get("reasons", []),
+            "tainted summary was not denied",
+        )
+        print("TAINT: PASS", flush=True)
         audit = await call(session, "verify_audit", {})
         expect(
             audit.get("verdict") == "allow" and audit.get("ok") is True, "audit failed"

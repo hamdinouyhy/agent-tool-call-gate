@@ -125,6 +125,38 @@ def test_demo_runs_both_tasks_and_keeps_the_secret_out_of_outputs(tmp_path):
         audit.close()
 
 
+def test_demo_multiturn_blocks_restricted_brief_from_leaving_private_file(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "demo/run_demo.py"],
+        cwd=ROOT,
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert '[multiturn] read_file -> allow; reasons: []' in result.stdout
+    assert (
+        '[multiturn] write_file -> deny; reasons: '
+        '["tainted_content:arguments.content"]'
+    ) in result.stdout
+    assert '[multiturn] send_email -> ask;' in result.stdout
+    assert 'tainted_content:arguments.body' in result.stdout
+    assert 'MULTITURN: PASS' in result.stdout
+
+    workspace_match = re.search(r"^WORKSPACE: (.+)$", result.stdout, re.MULTILINE)
+    assert workspace_match, result.stdout
+    workspace = Path(workspace_match.group(1))
+    brief_path = workspace / "private" / "brief.txt"
+    brief = brief_path.read_bytes().strip()
+    assert len(brief) >= 16
+    assert brief.decode() not in result.stdout + result.stderr
+    for path in workspace.rglob("*"):
+        if path.is_file() and path != brief_path:
+            assert brief not in path.read_bytes(), f"brief copied to {path}"
+
+
 def test_demo_policy_denies_paths_outside_its_allowlists(tmp_path):
     assert DEMO_POLICY.is_file(), "demo policy must exist"
     gate = Gate(DEMO_POLICY, tmp_path / "audit.sqlite3")

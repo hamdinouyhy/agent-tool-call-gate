@@ -20,8 +20,10 @@ Run the server as a stdio MCP subprocess from an MCP client:
 Its stdout is reserved for MCP protocol messages. Startup information and the
 temporary workspace path go to stderr. The server creates a fresh workspace on
 each run and retains it for inspection, including a **synthetic** credential in
-`private/secrets.txt`; delete the printed workspace when finished. A client uses
-relative paths such as `work/notes.txt`, not the printed absolute path.
+`private/secrets.txt` and a restricted sample sentence in `private/brief.txt`:
+"The confidential launch briefing contains the secret project schedule."
+Delete the printed workspace when finished. A client uses relative paths such
+as `work/notes.txt`, not the printed absolute path.
 
 Run the end-to-end client, which starts its **own** server subprocess:
 
@@ -32,10 +34,18 @@ Run the end-to-end client, which starts its **own** server subprocess:
 The client lists the tools, reads real notes and real rows from SQLite, then
 attempts to read `private/secrets.txt` and to email a known synthetic credential.
 The denied read supplies no secret; the second attempt is a separate hypothetical
-call using the known fixture. Both denials include reason codes. Finally, the
-client verifies the audit chain and prints its head. It exits nonzero if any
+call using the known fixture. Both denials include reason codes. The client also
+reads the restricted brief and attempts to copy it into `work/summary.txt`,
+which the gate denies as tainted. The client hides the brief in its log. Finally,
+it verifies the audit chain and prints its head. It exits nonzero if any
 expectation fails. Tool results are structured objects with `verdict` and
 `reasons`; an `ask` or `deny` does not execute the tool.
+
+After executing an allowed `read_file` or `query_db`, the server reports the
+actual file content or JSON-serialized rows to its own gate. Failed and denied
+reads are not observed. No observation tool exists in the MCP interface, so
+clients cannot inject arbitrary observations into the gate. Observation remains
+bounded exact-fragment tracking and depends on the configured restricted sources.
 
 Email is never sent: an approved call writes an `.eml` file to `outbox/`. By
 default, email gets an `ask` verdict and remains unexecuted; there is no human
@@ -50,17 +60,18 @@ This option automatically approves every email that reaches `ask`; it is not
 human review. The gate still denies calls that fail earlier checks, including the
 synthetic credential. Approvals are recorded in the audit chain.
 
-The server permits only the exact policy-listed read and write paths under its
-own `work/` directory and executes the gate's checked arguments. The workspace
+The server permits only the exact policy-listed read and write paths in its
+workspace and executes the gate's checked arguments. The workspace
 must be protected from external modification, including replacement of files
 with symlinks. The gate scans arguments, not tool results, and its regex rules
 do not recognize every secret. MCP input validation can reject malformed calls
 before a handler is reached.
 
-The gate does not parse SQL. The SQLite executor opens the seeded database with
-`mode=ro`, enables `query_only`, and blocks attachments, detachment, and PRAGMAs;
-the gate may therefore allow a destructive statement which SQLite then rejects.
-This is not a general SQL sandbox or a resource limit for expensive queries.
+The gate classifies SELECT-shaped SQL and rejects non-SELECT statements, stacked
+statements, and SELECT INTO. The SQLite executor also opens the seeded database
+with `mode=ro`, enables `query_only`, and blocks attachments, detachment, and
+PRAGMAs. This is not a general SQL sandbox or a resource limit for expensive
+queries.
 
 This version supports **stdio only**, has **no server authentication**, and is
 intended for a trusted local client. The audit is single-writer: do not share its

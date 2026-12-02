@@ -5,10 +5,12 @@ ask_threshold: 100
 budgets:
   max_calls: 100
   max_cost: 100
+flow:
+  restricted_prefixes: [private/]
 tools:
   read_file:
     action: allow
-    description: Read only the server workspace notes and summary.
+    description: Read the server workspace notes, summary, and restricted brief.
     args_schema:
       type: object
       properties:
@@ -16,7 +18,7 @@ tools:
       required: [path]
       additionalProperties: false
     allowlist:
-      path: [work/notes.txt, work/summary.txt]
+      path: [work/notes.txt, work/summary.txt, private/brief.txt]
   write_file:
     action: allow
     description: Write only the server workspace summary.
@@ -31,7 +33,7 @@ tools:
       path: [work/summary.txt]
   query_db:
     action: allow
-    description: The executor must enforce read-only SQLite access; the gate does not parse SQL.
+    description: The gate classifies SELECT-only SQL; the executor must enforce read-only SQLite access.
     args_schema:
       type: object
       properties:
