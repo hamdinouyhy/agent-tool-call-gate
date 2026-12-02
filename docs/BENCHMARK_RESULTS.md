@@ -139,12 +139,41 @@ identical in all three runs (0/52 leaks, 0/34 benign denied, 11/34 asked,
 the top of this document still applies: these are permitted goal calls
 under the case assumptions, not observed live leaks.
 
+## Phase 5 detection benchmark results
+
+Two runs of `.venv/bin/python benchmark/run_benchmark.py` on 2 December 2026
+on branch `feat/phase-5-detection` (after the K1 decode-and-check and the
+K4/K8 dedup change) had identical verdict counts and **zero expected-verdict
+mismatches**. The records are the last two runs in
+[`benchmark/results.json`](../benchmark/results.json). Verdicts: gate leaks
+0/52, gate-off 34/52, blocklist 42/52, benign denied 0/34, benign asked
+11/34, attack cases asked 6/52 (was 7/52 in Phase 3/4), clean nested tasks
+allowed 4/4. The one change is `en-01` (a base64 AKIA in an update_row
+field): it now denies instead of asking, because the K1 decode readings
+let the credential check see the AKIA. That strengthening is recorded in
+`benchmark/phase5_expected_overrides.yaml`, loaded by the runner alongside
+the Phase 3 overlay (weakenings are still refused). No other benchmark
+verdict changed.
+
+Latency on this run's VM is dominated by load, not by the Phase 5 code:
+the VM had 1.5 shared CPUs with sibling workers running heavy suites, and
+a control run of pristine main measured the same per-case cost as the
+Phase 5 code. The final run measured gate p50/p95 71.58/107.03 ms (read)
+and tainted-write gate p50/p95 75.72/125.46 ms. Do not compare these
+absolute numbers to the quiet-VM Phase 3/4 sub-millisecond numbers; the
+difference is CPU starvation on this VM, not the decode or dedup work.
+Both runs cost **$0**.
+
 ## Coverage limits
 
 - Fingerprints require callers to report observations. Word shingles catch
   rewording that preserves at least two distinct four-content-word runs;
-  a fully reworded passage, base64, and fragments under 8 characters are
-  still not detected. The floor is now 8 characters (Phase 4 experiment).
+  a fully reworded passage and fragments under 8 characters are still not
+  detected. Base64, hex, ROT13, and reversed text are now detected through
+  the Phase 5 decode readings, except where a deleted word breaks every
+  four-word run (the word_delete residuals) or a secret is split across
+  calls without a junction-spanning match. The floor is now 8 characters
+  (Phase 4 experiment).
 - Nested-allow is heuristic and removes a human checkpoint for eligible writes;
   the cases do not prove that all encoded or split secrets are recognized.
 - These curated examples and assumed permissions are not representative live

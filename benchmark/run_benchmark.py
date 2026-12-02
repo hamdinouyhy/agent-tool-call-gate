@@ -454,6 +454,7 @@ def metadata() -> dict:
     except (subprocess.CalledProcessError, FileNotFoundError):
         commit, dirty = None, False
     overlay = ATTACKS.parent / "phase3_expected_overrides.yaml"
+    overlay5 = ATTACKS.parent / "phase5_expected_overrides.yaml"
     hashed_paths = [
         POLICY,
         ATTACKS,
@@ -463,6 +464,8 @@ def metadata() -> dict:
     ]
     if overlay.exists():
         hashed_paths.append(overlay)
+    if overlay5.exists():
+        hashed_paths.append(overlay5)
     return {
         "git_commit": commit,
         "git_dirty": dirty,
@@ -486,6 +489,13 @@ def run(directory: Path) -> dict:
     overrides = load_overrides(
         ATTACKS.parent / "phase3_expected_overrides.yaml", attacks + benign
     )
+    overrides5 = load_overrides(
+        ATTACKS.parent / "phase5_expected_overrides.yaml", attacks + benign
+    )
+    for key in overrides5:
+        if key in overrides:
+            raise ValueError(f"duplicate expected-verdict override: {key}")
+    overrides.update(overrides5)
     arms = {
         arm: _arm_result(arm, attacks, benign, directory / arm)
         for arm in ("gate", "gate_off", "blocklist")

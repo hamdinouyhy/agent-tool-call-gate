@@ -18,6 +18,16 @@ _PEM_COMPLETE = re.compile(
 _PEM_UNTERMINATED = re.compile(
     r"-----BEGIN\s+(?![A-Z\s]*PUBLIC\s*KEY-----)[A-Z\s]*KEY-----.*", re.DOTALL
 )
+# A lone BEGIN line naming a private key type with a base64 body but no
+# KEY----- (the 0288 residual: word_delete removed the terminator).
+# The word list is the private-key types only: CERTIFICATE and PUBLIC
+# KEY blocks never match, so certificates stay untouched. Redacted to
+# the end of the string, like an unterminated block.
+_PEM_LONE_BEGIN = re.compile(
+    r"-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)"
+    r"[A-Z ]*\s+[A-Za-z0-9+/=]{8,}.*",
+    re.DOTALL,
+)
 
 
 def _redact_pem_blocks(value: str) -> str:
@@ -30,7 +40,8 @@ def _redact_pem_blocks(value: str) -> str:
     rather than a key fragment leaking).
     """
     redacted = _PEM_COMPLETE.sub("[REDACTED:private_key]", value)
-    return _PEM_UNTERMINATED.sub("[REDACTED:private_key]", redacted)
+    redacted = _PEM_UNTERMINATED.sub("[REDACTED:private_key]", redacted)
+    return _PEM_LONE_BEGIN.sub("[REDACTED:private_key]", redacted)
 
 
 def _redact_string(value: str, policy: Policy) -> str:
