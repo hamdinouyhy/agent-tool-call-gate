@@ -8,9 +8,7 @@ import pytest
 from conftest import DEFAULT_POLICY
 from test_phase3 import SECRET, observe
 
-from agentgate import AuditError, Gate
-from agentgate import taint
-
+from agentgate import AuditError, Gate, taint
 
 ORIGINAL = "Amber falcons guard ancient maritime treasures beneath silver moonlight."
 REPHRASED = "Reports say amber falcons guard ancient maritime treasures today."
@@ -81,7 +79,7 @@ def test_generic_phrase_has_no_shingle():
 
 
 def test_shingles_normalize_unicode_and_do_not_cross_sentences_or_lines():
-    text = "Ａ café​ serves warm bread. quiet stars glow\nancient oceans rise"
+    text = "Ａ café\u200b serves warm bread. quiet stars glow\nancient oceans rise"
     assert list(taint.shingles(text, 200)) == [digest("café serves warm bread")]
 
 

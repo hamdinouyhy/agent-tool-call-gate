@@ -78,6 +78,11 @@ class AuditLog:
                 fragment TEXT NOT NULL, ts REAL NOT NULL,
                 UNIQUE (agent_id, call_id, fragment)
             )""")
+            self._connection.execute("""CREATE TABLE IF NOT EXISTS taint_shingles (
+                agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
+                shingle TEXT NOT NULL, ts REAL NOT NULL,
+                UNIQUE (agent_id, call_id, shingle)
+            )""")
             verification = self.verify()
             if not verification.ok:
                 raise AuditError("existing audit chain is invalid")
@@ -133,24 +138,8 @@ class AuditLog:
                 "policy_hash": policy_hash,
                 "prev_hash": self._head_hash,
             }
-            digest = _hash(row)
             self._connection.execute("BEGIN IMMEDIATE")
-            last = self._connection.execute(
-                "SELECT seq, row_hash FROM entries ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-            if (last is None and self._seq != 0) or (
-                last is not None and (last[0], last[1]) != (self._seq, self._head_hash)
-            ):
-                raise AuditError("audit head changed")
-            self._connection.execute(
-                "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                tuple(row[name] for name in FIELDS) + (digest,),
-            )
-            if seen_call_id is not None:
-                self._connection.execute(
-                    "INSERT OR IGNORE INTO seen_calls (call_id, ts) VALUES (?, ?)",
-                    (seen_call_id, row["ts"]),
-                )
+            digest = self._insert_entry(row, seen_call_id)
             self._connection.execute("COMMIT")
             self._seq += 1
             self._head_hash = digest
@@ -169,6 +158,29 @@ class AuditLog:
             except sqlite3.Error:
                 pass
             raise AuditError("audit append failed") from exc
+
+    def _insert_entry(
+        self, row: dict[str, Any], seen_call_id: str | None = None
+    ) -> str:
+        """Append inside the caller's transaction without changing the in-memory head."""
+        last = self._connection.execute(
+            "SELECT seq, row_hash FROM entries ORDER BY seq DESC LIMIT 1"
+        ).fetchone()
+        if (last is None and self._seq != 0) or (
+            last is not None and (last[0], last[1]) != (self._seq, self._head_hash)
+        ):
+            raise AuditError("audit head changed")
+        digest = _hash(row)
+        self._connection.execute(
+            "INSERT INTO entries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            tuple(row[name] for name in FIELDS) + (digest,),
+        )
+        if seen_call_id is not None:
+            self._connection.execute(
+                "INSERT OR IGNORE INTO seen_calls (call_id, ts) VALUES (?, ?)",
+                (seen_call_id, row["ts"]),
+            )
+        return digest
 
     def seen_calls(self) -> set[str]:
         if self._connection is None:
@@ -194,8 +206,27 @@ class AuditLog:
         except sqlite3.Error as exc:
             raise AuditError("could not read taint") from exc
 
+    def shingle_rows(self) -> list[tuple[str, str, str, str, float]]:
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            return [
+                tuple(row)
+                for row in self._connection.execute(
+                    "SELECT agent_id, call_id, source, shingle, ts FROM taint_shingles ORDER BY ts, rowid"
+                )
+            ]
+        except sqlite3.Error as exc:
+            raise AuditError("could not read shingles") from exc
+
     def replace_taint(
-        self, agent_id: str, call_id: str, source: str, fragments: list[str], ts: float
+        self,
+        agent_id: str,
+        call_id: str,
+        source: str,
+        fragments: list[str],
+        ts: float,
+        shingles: list[str] | None = None,
     ) -> None:
         if self._connection is None:
             raise AuditError("audit log is closed")
@@ -209,7 +240,16 @@ class AuditLog:
                 "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS "
                 "(SELECT 1 FROM taint WHERE agent_id=? AND call_id=? AND fragment=?)",
                 [
-                    (agent_id, call_id, source, fragment, ts, agent_id, call_id, fragment)
+                    (
+                        agent_id,
+                        call_id,
+                        source,
+                        fragment,
+                        ts,
+                        agent_id,
+                        call_id,
+                        fragment,
+                    )
                     for fragment in fragments
                 ],
             )
@@ -217,11 +257,126 @@ class AuditLog:
                 "DELETE FROM taint WHERE rowid IN (SELECT rowid FROM taint WHERE agent_id=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
                 (agent_id,),
             )
+            self._insert_fingerprints(
+                "taint_shingles",
+                "shingle",
+                agent_id,
+                call_id,
+                source,
+                shingles or [],
+                ts,
+            )
+            self._evict("taint_shingles", agent_id)
             self._connection.execute("COMMIT")
         except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
             if self._connection.in_transaction:
                 self._connection.execute("ROLLBACK")
             raise AuditError("could not store taint") from exc
+
+    def _insert_fingerprints(
+        self,
+        table: str,
+        column: str,
+        agent_id: str,
+        call_id: str,
+        source: str,
+        hashes: list[str],
+        ts: float,
+    ) -> None:
+        self._connection.executemany(
+            f"INSERT OR IGNORE INTO {table} (agent_id, call_id, source, {column}, ts) "
+            f"SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS "
+            f"(SELECT 1 FROM {table} WHERE agent_id=? AND call_id=? AND {column}=?)",
+            [(agent_id, call_id, source, h, ts, agent_id, call_id, h) for h in hashes],
+        )
+
+    def _evict(self, table: str, agent_id: str) -> None:
+        self._connection.execute(
+            f"DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE agent_id=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",
+            (agent_id,),
+        )
+
+    def correct_taint(
+        self,
+        *,
+        agent_id: str,
+        audit_agent: str,
+        call_id: str,
+        tool: str,
+        source: str,
+        fragments: list[str],
+        shingles: list[str],
+        actor: str,
+        reason: str,
+        policy_hash: str,
+        ts: float,
+    ) -> None:
+        """Atomically replace a call's fingerprints and append the correction."""
+        if self._connection is None:
+            raise AuditError("audit log is closed")
+        try:
+            self._connection.execute("BEGIN IMMEDIATE")
+            changes = {}
+            for table, column, hashes, family in (
+                ("taint", "fragment", fragments, "fragments"),
+                ("taint_shingles", "shingle", shingles, "shingles"),
+            ):
+                changes[f"removed_{family}"] = [
+                    row[0]
+                    for row in self._connection.execute(
+                        f"SELECT {column} FROM {table} WHERE agent_id=? AND call_id=? ORDER BY ts, rowid",
+                        (agent_id, call_id),
+                    )
+                ]
+                self._connection.execute(
+                    f"DELETE FROM {table} WHERE agent_id=? AND call_id=?",
+                    (agent_id, call_id),
+                )
+                remaining = self._connection.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE agent_id=?", (agent_id,)
+                ).fetchone()[0]
+                # A correction never evicts another call's taint. Reserve only
+                # the capacity left after its own old rows have been removed.
+                unique = list(dict.fromkeys(hashes))[: max(0, 2000 - remaining)]
+                self._insert_fingerprints(
+                    table, column, agent_id, call_id, source, unique, ts
+                )
+                changes[f"added_{family}"] = unique
+            details = {"actor": actor, "reason": reason, "source": source, **changes}
+            row = {
+                "seq": self._seq + 1,
+                "entry_type": "correction",
+                "ts": float(ts),
+                "call_id": call_id,
+                "agent_id": audit_agent,
+                "tool": tool,
+                "arguments_redacted": json.dumps(
+                    details, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+                ),
+                "verdict": "corrected",
+                "reasons": "[]",
+                "risk_score": 0,
+                "policy_hash": policy_hash,
+                "prev_hash": self._head_hash,
+            }
+            digest = self._insert_entry(row)
+            self._connection.execute("COMMIT")
+            self._seq += 1
+            self._head_hash = digest
+        except (
+            sqlite3.Error,
+            OSError,
+            ValueError,
+            TypeError,
+            OverflowError,
+            AuditError,
+        ) as exc:
+            try:
+                if self._connection.in_transaction:
+                    self._connection.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise AuditError("could not correct taint") from exc
 
     def read(self) -> list[dict[str, Any]]:
         if self._connection is None:

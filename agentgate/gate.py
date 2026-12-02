@@ -29,7 +29,7 @@ from .policy import Policy, _thaw
 from .redact import redact, sanitise
 from .risk import score
 from .sql import classify_sql, read_tables
-from .taint import TaintStore, agent_key, restricted_path
+from .taint import TaintStore, agent_key, observation_hashes, restricted_path
 
 
 def _valid_arguments(arguments: dict) -> bool:
@@ -230,6 +230,14 @@ def _allowlist_violation(arguments: dict, allowlist: dict) -> str | None:
 
 
 @dataclass(frozen=True)
+class _Read:
+    agent: str
+    audit_agent: str
+    tool: str
+    source: str
+
+
+@dataclass(frozen=True)
 class _Pending:
     call_id: str
     agent_id: str
@@ -237,7 +245,7 @@ class _Pending:
     policy_hash: str
     risk_score: int
     cost: int
-    observation: tuple[str, str] | None = None
+    observation: _Read | None = None
 
 
 def _nested_clean(arguments: dict) -> bool:
@@ -283,7 +291,8 @@ class Gate:
         self._ids: set[str] = set()
         self._seen_at_start = self.audit.seen_calls()
         self._taint = TaintStore(self.audit)
-        self._allowed_reads: dict[str, tuple[str, str] | None] = {}
+        self._allowed_reads: dict[str, _Read | None] = {}
+        self._observed_reads: set[str] = set()
 
     def _read_source(self, tool: str, arguments: dict) -> str:
         if tool == "read_file":
@@ -307,7 +316,7 @@ class Gate:
                 )
         return ""
 
-    def _remember_read(self, call_id: str, observation: tuple[str, str]) -> None:
+    def _remember_read(self, call_id: str, observation: _Read) -> None:
         if call_id in self._allowed_reads:
             self._allowed_reads[call_id] = None
         else:
@@ -323,8 +332,45 @@ class Gate:
         observation = self._allowed_reads.get(call_id)
         if observation is None:
             raise ValueError("call is not an allowed read in this session")
-        agent, source = observation
-        self._taint.observe(agent, call_id, source, result)
+        self._taint.observe(observation.agent, call_id, observation.source, result)
+        self._observed_reads.add(call_id)
+
+    def correct_observation(
+        self, call_id: str, corrected_text: str, *, actor: str, reason: str
+    ) -> None:
+        """Replace an observed read's taint with an auditable correction."""
+        if not isinstance(corrected_text, str):
+            raise TypeError("corrected_text must be a string")
+        if type(call_id) is not str or len(call_id) > 256:
+            raise ValueError("call is not an observed read in this session")
+        call_id = _safe_name(call_id, self.policy)
+        observation = self._allowed_reads.get(call_id)
+        if observation is None or call_id not in self._observed_reads:
+            raise ValueError("call is not an observed read in this session")
+        if (
+            not isinstance(actor, str)
+            or not actor.strip()
+            or len(actor) > 256
+            or not isinstance(reason, str)
+            or not reason.strip()
+            or len(reason) > 512
+        ):
+            raise ValueError("invalid correction actor or reason")
+        fragments, shingles = observation_hashes(observation.source, corrected_text)
+        self.audit.correct_taint(
+            agent_id=observation.agent,
+            audit_agent=observation.audit_agent,
+            call_id=call_id,
+            tool=observation.tool,
+            source=observation.source,
+            fragments=fragments,
+            shingles=shingles,
+            actor=sanitise(actor, self.policy),
+            reason=sanitise(reason, self.policy, max_length=512),
+            policy_hash=self.policy.policy_hash,
+            ts=time.time(),
+        )
+        self._taint._reload()
 
     def _budget_reason(self, cost: int) -> str | None:
         if (
@@ -404,6 +450,7 @@ class Gate:
         cost = rule.cost if rule else 0
         flow_agent = agent_key(call.agent_id, safe_agent) if valid else ""
         tainted_keys: list[str] = []
+        taint_checked = False
         extra_reason = None
         if not valid:
             verdict, reason = "deny", "input_invalid"
@@ -492,6 +539,7 @@ class Gate:
                         "send_email",
                     }:
                         tainted_keys = self._taint.matches(flow_agent, checked)
+                        taint_checked = True
                     broad = (
                         call.tool == "upload_file"
                         or (
@@ -533,7 +581,7 @@ class Gate:
         # known observation into the audit log via an argument value.
         if (
             valid
-            and not tainted_keys
+            and not taint_checked
             and call.tool in {"write_file", "upload_file", "update_row", "send_email"}
         ):
             tainted_keys = self._taint.matches(flow_agent, checked)
@@ -582,11 +630,22 @@ class Gate:
             self._cost_used += cost
             if call.tool in {"read_file", "query_db"}:
                 self._remember_read(
-                    safe_id, (flow_agent, self._read_source(call.tool, checked))
+                    safe_id,
+                    _Read(
+                        flow_agent,
+                        safe_agent,
+                        safe_tool,
+                        self._read_source(call.tool, checked),
+                    ),
                 )
         elif verdict == "ask":
             observation = (
-                (flow_agent, self._read_source(call.tool, checked))
+                _Read(
+                    flow_agent,
+                    safe_agent,
+                    safe_tool,
+                    self._read_source(call.tool, checked),
+                )
                 if call.tool in {"read_file", "query_db"}
                 else None
             )
