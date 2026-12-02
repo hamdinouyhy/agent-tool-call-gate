@@ -18,6 +18,17 @@ until then.
   corrected or retracted after it was observed.
 - `agentgate.__version__`, pinned by `tests/test_version.py` to the
   version declared in `pyproject.toml`.
+- Local-only FastAPI demo (`demo/fastapi_app.py`, `demo/requirements-fastapi.txt`):
+  scores calls over HTTP on `127.0.0.1:8001` and shows the verdict and
+  the audit log; it executes no tool and is not deployed anywhere.
+  FastAPI is a demo-only dependency; the core still depends only on
+  PyYAML and jsonschema.
+- `docs/API.md`: reference for every public symbol (`Gate`, `Policy`,
+  `Decision`, `ToolCall`, `correct_observation`, the MCP server, CLI
+  entry points). Every example is executed by `docs/api_examples.py`
+  and the recorded output is kept in `docs/API_EXAMPLES_OUTPUT.md`.
+- `SECURITY.md` (responsible disclosure, scope, honest limits) and
+  `CONTRIBUTING.md` (tests, ruff, docs style).
 
 ### Changed
 

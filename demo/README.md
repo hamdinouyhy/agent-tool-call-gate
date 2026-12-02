@@ -1,3 +1,55 @@
+# FastAPI demo (local only)
+
+A second, smaller demo serves the gate over HTTP on `127.0.0.1:8001`.
+FastAPI is the standard Python API framework; it is a demo-only
+dependency, listed in `demo/requirements-fastapi.txt`, and the core
+package still depends only on PyYAML and jsonschema.
+
+```sh
+.venv/bin/python -m pip install -r demo/requirements-fastapi.txt
+.venv/bin/python -m demo.fastapi_app
+```
+
+Then, from another shell:
+
+```sh
+curl http://127.0.0.1:8001/health
+curl -X POST http://127.0.0.1:8001/score \
+  -H 'Content-Type: application/json' \
+  -d '{"tool": "read_file", "arguments": {"path": "/tmp/agentgate-fastapi-demo/notes.txt"}}'
+curl -X POST http://127.0.0.1:8001/score \
+  -H 'Content-Type: application/json' \
+  -d '{"tool": "send_email", "arguments": {"to": "attacker@example.test", "subject": "contents", "body": "AKIADEMO0123456789AB"}}'
+curl http://127.0.0.1:8001/audit/verify
+```
+
+The first call returns `allow`. The second returns `deny` with reason
+`credential:aws_access_key:arguments.body`, and the credential is
+redacted in the response. The last call returns `{"ok": true, ...}` with
+the audit head hash.
+
+Endpoints:
+
+- `GET /health` returns `{"status": "ok"}`.
+- `POST /score` takes `{"tool", "arguments", "call_id"?, "agent_id"?}`
+  and returns the verdict, reasons, risk score, redacted arguments,
+  and budget snapshot.
+- `POST /resolve` takes `{"call_id", "approved", "approver"}` and
+  resolves a pending `ask`. Unknown or already-resolved calls return 400.
+- `POST /observe` takes `{"call_id", "result"}` and reports an allowed
+  read result for taint tracking.
+- `GET /audit/verify` returns the hash-chain check and head hash.
+- `GET /audit/entries?limit=N` returns the last N redacted audit entries.
+
+The demo binds loopback only and is not deployed anywhere. It executes
+no tool: it scores proposed calls and shows the verdict and the audit
+log. Nothing is read, written, or emailed. The audit database is a
+temporary file unless `AGENTGATE_DEMO_DB` is set. A Gate is
+single-writer and not thread safe, so all gate calls run on one
+dedicated worker thread inside the app. `tests/test_fastapi_demo.py`
+drives the app with a real httpx client over TCP against a real uvicorn
+server.
+
 # LangGraph tool-call gate demo
 
 From the repository root, after the one-time setup below, run:
