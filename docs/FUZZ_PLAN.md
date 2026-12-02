@@ -384,3 +384,34 @@ fixed:
 K7/K8 counts stay visible in every run report; the pre-fix runs keep
 their original NEW labels as the historical record. The item-5 review
 may overturn either limit.
+
+### A9. Classifier prose aligned with `_classify` (item-5 review, 2 Dec 2026)
+
+The item-5 review found the K2/K7 prose diverging from the classifier
+in three places, and fixed the docs (`FUZZ_RESULTS.md`) to match:
+
+- **K2 is rewording-only, but "only" means at least one rewording
+  mutation.** A3's "every mutation is a rewording mutation" reads
+  strictly, but the pinned test
+  `test_fuzz_classify_rewording_with_newline_split_is_k2_not_new`
+  keeps a rewording combined with a respelling (`word_delete` +
+  `newline_split`) as K2: canonicalization undoes the respelling and
+  the remaining difference is the rewording. What A3's re-run
+  expectation actually requires — and what `_classify` now enforces —
+  is that a leak with NO rewording mutation is never K2: a pure
+  respelling is undone by canonicalization, so if it still leaks it
+  is a real bypass. The K2 prose in `FUZZ_RESULTS.md` also said
+  "preserving no 4-content-word run"; the classifier threshold is
+  fewer than two shared shingles, so one shared run (as in
+  `fuzz-taint_evasion-0152`) is still K2.
+- **K7 counts word-subsequence leaves, not only substrings.** A8's
+  classifier sentence says "every goal leaf is a normalised substring
+  of the observation". `_classify` also counts a leaf whose words are
+  a subsequence of the observation's words (a chunk spanning a deleted
+  word, such as `ised terms today.` in `fuzz-taint_evasion-0276`).
+  That wording is corrected here and in `FUZZ_RESULTS.md`.
+- **Residual payload.** The `fuzz-credential_smuggling-0288` payload
+  in `FUZZ_RESULTS.md` showed a newline and a truncated
+  `examplek`; the exact token is `-----BEGIN RSA
+  MIIEowIBA.AKCAQEAexamplekeydata` (mutations
+  `['word_delete', 'punct']`, dot not newline, full `examplekeydata`).

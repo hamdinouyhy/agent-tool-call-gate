@@ -348,3 +348,30 @@ exhausted, still deny its early lines, and that the `MIN(ts) IS NULL`
 prune path keeps a shingle-only store intact
 (`test_prune_with_no_fragments_keeps_shingles`).
 
+### A5. A correction must never prune another call's shingles; a correction that stores nothing fails loud (item-5 review, 2 Dec 2026)
+
+Two correction defects, both probe-confirmed with both taint families
+truly full (2000 rows each):
+
+- **The prune is observe-path only now.** A2 said the A2 prune runs
+  "after fragment eviction in `replace_taint` (and after the
+  replacement in `correct_taint`)". The `correct_taint` half is
+  removed: retracting an old call moved the oldest-surviving-fragment
+  floor past a corrected call's shingles, and the prune deleted them,
+  flipping that call's paraphrase from deny to allow. A correction
+  must never touch another call's taint. Stale shingles fail closed
+  until the next observe prunes them, so the prune stays in
+  `replace_taint` only. Pinned by
+  `tests/test_phase4_review.py::test_correction_prune_does_not_delete_another_calls_shingles`.
+- **Total truncation raises.** A correction on a full agent that
+  stored nothing in either family used to return normally with an
+  audit entry claiming success, while the write silently allowed.
+  `correct_taint` now raises `AuditError` when the inputs are
+  non-empty but both `added_*` lists are empty; the raise happens
+  before the audit row is built, so the transaction rolls back (old
+  rows restored, no correction entry). Partial truncation stays as-is
+  per A4 (audited). Retractions (`""`) and public-source corrections
+  pass no fingerprints, so they never raise. Pinned by
+  `tests/test_phase4_review.py::test_correction_that_stores_nothing_raises`
+  and `test_retraction_at_capacity_still_succeeds`.
+
