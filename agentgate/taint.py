@@ -247,7 +247,23 @@ def _leaf_variants(leaf: str) -> list[str]:
             add(_LINE_BOUNDARY.sub(" ", base))
             add_despaced(_LINE_BOUNDARY.sub("", base))
             add_despaced(_LINE_BOUNDARY.sub(" ", base))
-        if any(char in base for char in ".,;"):
+            # Compose strip-punct with the line-joins: punctuation inside
+            # a word plus a line break defeats each reading on its own
+            # ("al,pha\\nbravo ..." is neither "al,phabravo ..." nor
+            # "alpha\\nbravo ..."), but stripping after joining recovers
+            # the observed text.
+            add(_strip_punct(_LINE_BOUNDARY.sub("", base)))
+            add(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
+            add_despaced(_strip_punct(_LINE_BOUNDARY.sub("", base)))
+            add_despaced(_strip_punct(_LINE_BOUNDARY.sub(" ", base)))
+        if any(char in base for char in ".,;") and any(
+            char.isspace() for char in base
+        ):
+            # Strip-punct only for multi-word leaves. On a single token
+            # it invents a match: "www.example.com" would read as the
+            # observed "wwwexamplecom". Single-token punctuation evasion
+            # (a dot inserted inside one token) is the documented
+            # residual: structural dots in a bare token are not stripped.
             add(_strip_punct(base))
             add_despaced(_strip_punct(base))
     return variants
