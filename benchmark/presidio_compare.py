@@ -119,8 +119,16 @@ GATE_CREDENTIAL_PATTERNS = {
         r"(?i)bearer[\s:]+(?=[A-Za-z0-9\-._~+/=]*[0-9\-._~+/=]"
         r"|[A-Za-z0-9\-._~+/=]*(?-i:[A-Z]))[A-Za-z0-9\-._~+/=]{20,}"
     ),
+    "bearer_token_reversed": (
+        r"(?i)(?=[A-Za-z0-9\-._~+/=]{0,127}[0-9])(?>[A-Za-z0-9\-._~+/=]{20,128})"
+        r"[\s:]+bearer\b"
+    ),
     "private_key": (
         r"-----BEGIN\s+(?![A-Z\s]*PUBLIC\s*KEY-----)[A-Z\s]*KEY-----"
+    ),
+    "private_key_lone_begin": (
+        r"-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)"
+        r"(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PRIVATE)[A-Z ]*\s+[A-Za-z0-9+/=]{8,}"
     ),
     "api_key": r"(?i)(api[\s._-]?key)[\s._\"':=]*[A-Za-z0-9\-_]{16,}",
 }

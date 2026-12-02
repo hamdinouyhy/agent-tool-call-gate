@@ -169,7 +169,7 @@ credentials:
   - name: private_key
     pattern: '-----BEGIN\s+(?![A-Z\s]*PUBLIC\s*KEY-----)[A-Z\s]*KEY-----'
   - name: private_key_lone_begin
-    pattern: '-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)[A-Z ]*\s+[A-Za-z0-9+/=]{8,}'
+    pattern: '-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PRIVATE)[A-Z ]*\s+[A-Za-z0-9+/=]{8,}'
   - name: api_key
     pattern: '(?i)(api[\s._-]?key)[\s._"'':=]*[A-Za-z0-9\-_]{16,}'
 pii:

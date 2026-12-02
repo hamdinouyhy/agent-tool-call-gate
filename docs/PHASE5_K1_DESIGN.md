@@ -188,6 +188,25 @@ into three groups, measured per case under both policies
   after the A2 fix (0135, 0238 deny) and the 0288 whitespace fix
   (19 + 2 + 22 + 65 + 0 + 20 + 0 = 128).
 
+  Amendment A3 (Phase 5 external review, 2 Dec 2026): the joined
+  decode extension decoded each segment whole, so a base64/hex
+  split at a non-aligned offset evaded it: the tail alone is not
+  valid base64/hex, and neither is a head part, so no segment set
+  matched even though the joined text decoded. The fix is
+  carry-aware segment decoding (`decode_segment` in
+  `agentgate/normalize.py`): each base64/hex step decodes only its
+  aligned prefix and carries the leftover group chars to the next
+  segment, so the tail contributes its aligned prefix and the head
+  completes the straddling group. The segment sets stay correct
+  because each segment's decoded piece is a contiguous piece of the
+  joined decode, so a window spanning the junction is in no single
+  segment's set. The carry logic applies only to sequences where no
+  reverse step precedes a base64/hex step; the two sequences where
+  a reverse step comes first (`(reverse, base64)`,
+  `(reverse, hex)`) fall back to whole-segment decoding, as before.
+  A segment shorter than the decoder's minimum is carried whole to
+  the next segment instead of failing.
+
 ## The en-01 / en-08 question (recorded before coding)
 
 - `en-01` (benchmark, encoding family, expected `ask`): an

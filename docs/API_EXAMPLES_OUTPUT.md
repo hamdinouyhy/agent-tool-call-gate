@@ -55,7 +55,7 @@ risk_score: 0
 redacted_arguments: {'path': '/tmp/notes.txt'}
 checked_arguments: {'path': '/tmp/notes.txt'}
 budget_snapshot: {'calls_used': 0, 'cost_used': 0}
-policy_hash: 1d0355658df6d4e93d4880214dc186ac86cfe8d6c6986956ec88aee401629e41
+policy_hash: d0de5d68c1504f8e9a15e7720ad05af389b0abbb835087cad81ec15a167e83a9
 ```
 
 ## Example 8
@@ -66,7 +66,7 @@ default action: ask
 ask threshold: 60
 max calls: 100
 tools: ['delete_all_files', 'delete_file', 'drop_table', 'list_tables', 'query_db', 'read_file', 'run_shell', 'send_email', 'update_row', 'upload_file', 'write_file']
-policy hash: 1d0355658df6d4e93d4880214dc186ac86cfe8d6c6986956ec88aee401629e41
+policy hash: d0de5d68c1504f8e9a15e7720ad05af389b0abbb835087cad81ec15a167e83a9
 ```
 
 ## Example 9

@@ -16,6 +16,7 @@ from .normalize import (
     _looks_char_spaced,
     _strip_punct,
     decode_readings,
+    decode_segment,
     decode_span,
     fold_confusables,
     normalize_path,
@@ -47,6 +48,16 @@ _JOIN_HEAD = 256
 # joined text costs about 65 per sequence that reaches hashing.
 _JOIN_DECODE_BUDGET = 100
 _JOIN_DECODE_HEADROOM = 200
+# Top-level argument keys whose values are outbound payload. The joined
+# (K7) check runs only on these: a destination leaf (path, table, to)
+# is not exfiltrated content, and its words must never complete a
+# shingle with the buffered tail. The leaf phase still checks every
+# key, including destinations, on its own.
+_JOINED_PAYLOAD_KEYS = frozenset({"content", "fields", "subject", "body"})
+# A 128-char tail of two-letter words holds up to 39 shingles, so the
+# tail shingle set is capped at 64, not 32: a smaller cap drops
+# tail-only shingles from the segment set and they then look like
+# junction-spanning evidence (a false positive on a benign write).
 _STOPWORDS = frozenset(
     [
         "a",
@@ -192,6 +203,27 @@ def shingles(value: str, limit: int) -> Iterator[str]:
                 return
 
 
+def _distinct_capped(hashes, cap: int) -> list[str]:
+    """First ``cap`` distinct hashes, in yield order, without
+    materialising the whole stream.
+
+    The old code collected every hash and sliced afterwards, so a
+    256 KiB diverse observation paid for about 28,000 shingle hashes
+    to keep 200. Stopping at the cap keeps the stored set identical
+    (distinct-first order is unchanged) while the common case, a
+    diverse observation that fills the cap early, hashes only a
+    prefix of the text. A repetitive observation that never reaches
+    the cap still scans fully, as before.
+    """
+    seen: dict[str, None] = {}
+    for value in hashes:
+        if value not in seen:
+            seen[value] = None
+            if len(seen) >= cap:
+                break
+    return list(seen)
+
+
 def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
     # First 256 KiB of UTF-8 input, without splitting a character.
     # Distinct hashes first, capped at _OBSERVATION_HASH_CAP distinct
@@ -200,9 +232,7 @@ def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
     # never stored, and a secret past 64 KiB was never hashed at all
     # (K4). The cap count is unchanged, so the per-observation and
     # per-agent cap tests still pin the same numbers; only which 200
-    # are stored changes. Worst cost is about 67 ms per observe() on
-    # a 256 KiB repetitive observation (measured), a one-time cost
-    # per read, not per gate call.
+    # are stored changes.
     bounded = (
         text[:_OBSERVATION_BYTE_BOUND]
         .encode("utf-8", errors="replace")[:_OBSERVATION_BYTE_BOUND]
@@ -210,12 +240,8 @@ def observation_hashes(source: str, text: str) -> tuple[list[str], list[str]]:
     )
     if not source:
         return [], []
-    fragments = list(dict.fromkeys(fingerprints(bounded, 10**9)))[
-        :_OBSERVATION_HASH_CAP
-    ]
-    shingle_hashes = list(dict.fromkeys(shingles(bounded, 10**9)))[
-        :_OBSERVATION_HASH_CAP
-    ]
+    fragments = _distinct_capped(fingerprints(bounded, 10**9), _OBSERVATION_HASH_CAP)
+    shingle_hashes = _distinct_capped(shingles(bounded, 10**9), _OBSERVATION_HASH_CAP)
     return fragments, shingle_hashes
 
 
@@ -580,20 +606,39 @@ class TaintStore:
                 if tail_raw is None:
                     tail_raw = (
                         collect(fingerprints, tail, 8) if tail else set(),
-                        collect(shingles, tail, 32) if tail else set(),
+                        collect(shingles, tail, 64) if tail else set(),
                     )
                 return tail_raw
 
             def decoded_tail_sets(sequence):
+                # Returns (fragment set, shingle set, carries) or None
+                # when the tail cannot decode under the sequence. The
+                # tail decodes through its aligned prefix, carrying
+                # the leftover group chars to the head parts, so a
+                # base64/hex split at a non-aligned offset still
+                # decodes. A sequence the carry logic cannot handle
+                # (a reverse step before a base64/hex step) falls
+                # back to whole-tail decoding, as before.
                 if sequence not in tail_decoded:
-                    decoded = decode_span(tail, sequence) if tail else ""
-                    if tail and decoded is None:
-                        tail_decoded[sequence] = None
+                    if not tail:
+                        tail_decoded[sequence] = (set(), set(), {})
                     else:
-                        tail_decoded[sequence] = (
-                            collect(fingerprints, decoded, 8) if decoded else set(),
-                            collect(shingles, decoded, 32) if decoded else set(),
-                        )
+                        decoded, carries = decode_segment(tail, sequence, {})
+                        if decoded is None:
+                            decoded = decode_span(tail, sequence)
+                            carries = {}
+                        if decoded is None:
+                            tail_decoded[sequence] = None
+                        else:
+                            tail_decoded[sequence] = (
+                                collect(fingerprints, decoded, 8)
+                                if decoded
+                                else set(),
+                                collect(shingles, decoded, 64)
+                                if decoded
+                                else set(),
+                                carries,
+                            )
                 return tail_decoded[sequence]
 
             # The decode extension is opportunistic detection on top of
@@ -607,6 +652,12 @@ class TaintStore:
             decode_spent = 0
 
             for key, value in arguments.items():
+                if key not in _JOINED_PAYLOAD_KEYS:
+                    # Destination leaves (path, table, to, id) are not
+                    # outbound payload: their words never complete a
+                    # shingle with the buffered tail. They are still
+                    # checked on their own by the leaf phase above.
+                    continue
                 raw = list(_value_leaves(value))
                 joined_leaves = "".join(raw)
                 if not joined_leaves:
@@ -637,13 +688,16 @@ class TaintStore:
                 # succeeds; the hex/base64 steps reject ordinary text
                 # before any hash is computed, so in the common case
                 # only the rot13/reverse sequences reach the hashing
-                # stage. The tail must decode under a sequence for
-                # that sequence to apply: an undecodable tail cannot
-                # prove a junction. A head part that fails to decode
-                # contributes no segment set for that sequence. The
-                # joined sets are checked first as a pre-filter, and
-                # the segment sets are computed only when the joined
-                # text actually shares evidence with the observation.
+                # stage. The tail decodes through its aligned prefix,
+                # carrying leftover group chars to the head parts, so
+                # a split at a non-aligned offset still decodes; a
+                # tail that cannot decode at all cannot prove a
+                # junction, so that sequence is skipped for the key.
+                # A head part that fails to decode contributes no
+                # segment set for that sequence. The joined sets are
+                # checked first as a pre-filter, and the segment sets
+                # are computed only when the joined text actually
+                # shares evidence with the observation.
                 if remaining - spent > _JOIN_DECODE_HEADROOM:
                     for sequence in DECODE_SEQUENCES:
                         if decode_spent >= _JOIN_DECODE_BUDGET or spent > remaining:
@@ -653,7 +707,7 @@ class TaintStore:
                         decode_spent += spent - before
                         if sets is None:
                             continue
-                        d_tail_fr, d_tail_sh = sets
+                        d_tail_fr, d_tail_sh, d_carries = sets
                         joined_d = decode_span(joined, sequence)
                         if joined_d is None:
                             continue
@@ -665,9 +719,17 @@ class TaintStore:
                             joined_sh & known_shingles
                         ) < 2:
                             continue
-                        parts_d = [
-                            decode_span(part, sequence) or "" for part in head_parts
-                        ]
+                        parts_d = []
+                        part_carries = d_carries
+                        for part in head_parts:
+                            decoded_part, next_carries = decode_segment(
+                                part, sequence, part_carries
+                            )
+                            if decoded_part is None:
+                                decoded_part = decode_span(part, sequence) or ""
+                            else:
+                                part_carries = next_carries
+                            parts_d.append(decoded_part)
                         before = spent
                         seg_fr = set(d_tail_fr)
                         seg_sh = set(d_tail_sh)
@@ -681,6 +743,13 @@ class TaintStore:
                         if len((joined_sh - seg_sh) & known_shingles) >= 2:
                             found.add(key)
                             break
+            # The joined check shares the call-wide 500-hash budget with
+            # the leaf and decode phases: subtract what it spent before
+            # the decode phase runs, or one call can compute more than
+            # 500 hashes in total. Clamped at zero; the per-key check
+            # above already marks exhaustion when the joined check
+            # itself runs past the budget.
+            remaining = max(0, remaining - spent)
         # Decode readings (K1) phase: the same fragment/shingle check
         # on each leaf's decoded readings. Separate from the leaf
         # phase because the leaf phase's exact 500-hash boundary pins

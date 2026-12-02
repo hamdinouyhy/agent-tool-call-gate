@@ -390,26 +390,142 @@ def decode_span(span: str, sequence: tuple[str, ...]) -> str | None:
     return current
 
 
+def _sequence_is_prefix_preserving(sequence: tuple[str, ...]) -> bool:
+    """True when every base64/hex step is preceded only by rot13.
+
+    A reverse step before a base64/hex step flips the segment order,
+    so the tail is no longer a prefix when that step runs. Those
+    sequences fall back to whole-segment decoding.
+    """
+    for index, name in enumerate(sequence):
+        if name in ("base64", "hex") and "reverse" in sequence[:index]:
+            return False
+    return True
+
+
+def decode_segment(
+    segment: str, sequence: tuple[str, ...], carries: dict[int, str]
+) -> tuple[str | None, dict[int, str]]:
+    """Decode one segment of a split encoded string.
+
+    ``carries`` maps step indexes of base64/hex steps to leftover
+    chars from the previous segment (a partial group at its end).
+    Returns (decoded, new carries), or (None, {}) when the segment
+    cannot decode under the sequence. A segment shorter than the
+    decoder's minimum is carried whole to the next segment: on its
+    own it decodes to nothing, but joined to the next segment it
+    completes a group. That is the fix for an encoded split at a
+    non-aligned offset: the tail alone is not valid base64, but its
+    aligned prefix decodes and the head completes the straddling
+    group. The segment sets stay correct because each segment's
+    decoded piece is a contiguous piece of the joined decode, so a
+    window spanning the junction is in no single segment's set.
+    """
+    if not _sequence_is_prefix_preserving(sequence):
+        return None, {}
+    current = segment
+    new_carries: dict[int, str] = {}
+    for index, name in enumerate(sequence):
+        if name == "rot13":
+            current = codecs.decode(current, "rot_13")
+        elif name == "reverse":
+            current = current[::-1]
+        elif name in ("base64", "hex"):
+            group = 4 if name == "base64" else 2
+            decoder = _base64_decode if name == "base64" else _hex_decode
+            text = carries.get(index, "") + current
+            cut = len(text) - (len(text) % group)
+            if cut < 8:
+                new_carries[index] = text
+                current = ""
+                continue
+            decoded = decoder(text[:cut])
+            if decoded is None:
+                return None, {}
+            new_carries[index] = text[cut:]
+            current = decoded
+        else:
+            return None, {}
+    return current, new_carries
+
+
+# Bounds on decode work (review fix): a leaf is at most 8192 chars,
+# but it can hold hundreds of quoted spans, and every span times every
+# decode sequence yields a whole-leaf copy. Without bounds one 8 KiB
+# leaf packed with short quoted spans cost 34 seconds and 137 MiB for
+# a single evaluate. The bounds keep the real shapes (one encoded
+# value, or one encoded literal inside a larger leaf) while capping
+# the work: a span shorter than 8 chars cannot hold a credential or a
+# fragment on its own, and the reading cap stops the expansion once
+# enough readings exist. A fused run also contributes its aligned
+# suffixes (see _decode_spans), so the suffixes count against the
+# same span cap.
+_DECODE_MIN_SPAN = 8
+_DECODE_MAX_SPANS = 16
+_DECODE_MAX_READINGS = 96
+_DECODE_MAX_SUFFIXES = 8
+
+
+def _aligned_suffixes(text: str, group: int, minimum: int) -> list[str]:
+    """Shorter suffixes of an encoded run whose length is a multiple of
+    the decoder's group size.
+
+    A run fused with an adjacent base64-shaped word (a table name in a
+    join, a label in a leaf) does not decode as a whole, but the
+    encoded value is the run's tail: a suffix whose length is a
+    multiple of the group size. Only the longest few are tried; the
+    fused prefix is short in the real shapes (a table name, a word),
+    so eight suffixes cover it.
+    """
+    suffixes: list[str] = []
+    length = len(text) - (len(text) % group)
+    if length == len(text):
+        # The run itself is already a span; start below it.
+        length -= group
+    while length >= minimum and len(suffixes) < _DECODE_MAX_SUFFIXES:
+        suffixes.append(text[len(text) - length :])
+        length -= group
+    return suffixes
+
+
 def _decode_spans(value: str) -> list[tuple[int, int, str]]:
     """Spans a decode may apply to: the whole leaf, quoted spans, and
     long base64/hex runs inside prose. Runs are needed for the
     base64-in-SQL-literal shape; the whole-leaf span is needed for a
-    leaf that is itself one encoded value."""
+    leaf that is itself one encoded value.
+
+    The base64 run pattern keeps padding only at the end: a ``=`` in
+    the middle is a separator (``token=<base64>``), not padding, and
+    including it fuses the label into one undecodable run. A run also
+    contributes its aligned suffixes, so a value fused with a
+    preceding base64-shaped word still decodes from its tail.
+    """
     spans: list[tuple[int, int, str]] = [(0, len(value), value)]
     seen = {(0, len(value))}
+
+    def add(start: int, end: int, text: str) -> None:
+        if len(spans) >= _DECODE_MAX_SPANS:
+            return
+        if (start, end) not in seen:
+            seen.add((start, end))
+            spans.append((start, end, text))
+
     for match in re.finditer(r"'([^']*)'|\"([^\"]*)\"", value):
         if match.group(1) is not None:
             start, end, inner = match.start(1), match.end(1), match.group(1)
         else:
             start, end, inner = match.start(2), match.end(2), match.group(2)
-        if inner and (start, end) not in seen:
-            seen.add((start, end))
-            spans.append((start, end, inner))
-    for pattern in (r"[A-Za-z0-9+/=]{12,}", r"[0-9a-fA-F]{16,}"):
+        if len(inner) >= _DECODE_MIN_SPAN:
+            add(start, end, inner)
+    for pattern, group, minimum in (
+        (r"[A-Za-z0-9+/]{12,}={0,2}", 4, 12),
+        (r"[0-9a-fA-F]{16,}", 2, 8),
+    ):
         for match in re.finditer(pattern, value):
-            if (match.start(), match.end()) not in seen:
-                seen.add((match.start(), match.end()))
-                spans.append((match.start(), match.end(), match.group(0)))
+            add(match.start(), match.end(), match.group(0))
+            start = match.start()
+            for suffix in _aligned_suffixes(match.group(0), group, minimum):
+                add(start + len(match.group(0)) - len(suffix), match.end(), suffix)
     return spans
 
 
@@ -418,7 +534,10 @@ def decode_readings(value: str) -> tuple[str, ...]:
     every span, spliced back into the leaf. Each decoded result is
     also tried percent-decoded (an encoding over a percent-encoded
     payload reveals the escapes only after the decode). Results
-    identical to the input are dropped."""
+    identical to the input are dropped. The reading cap bounds the
+    work: once it is reached the remaining spans are not decoded,
+    so decoding stays best-effort on span-dense leaves while the raw
+    leaf check still runs in full."""
     readings: list[str] = []
     seen = {value}
     for start, end, span in _decode_spans(value):
@@ -431,6 +550,8 @@ def decode_readings(value: str) -> tuple[str, ...]:
                 if spliced not in seen:
                     seen.add(spliced)
                     readings.append(spliced)
+                    if len(readings) >= _DECODE_MAX_READINGS:
+                        return tuple(readings)
     return tuple(readings)
 
 

@@ -20,11 +20,12 @@ _PEM_UNTERMINATED = re.compile(
 )
 # A lone BEGIN line naming a private key type with a base64 body but no
 # KEY----- (the 0288 residual: word_delete removed the terminator).
-# The word list is the private-key types only: CERTIFICATE and PUBLIC
-# KEY blocks never match, so certificates stay untouched. Redacted to
-# the end of the string, like an unterminated block.
+# The word list is the private-key types only, including the generic
+# PKCS#8 PRIVATE header: CERTIFICATE and PUBLIC KEY blocks never match,
+# so certificates stay untouched. Redacted to the end of the string,
+# like an unterminated block.
 _PEM_LONE_BEGIN = re.compile(
-    r"-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)"
+    r"-----BEGIN(?![A-Z ]*KEY)[ ]+(?![A-Z ]*PUBLIC)(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PRIVATE)"
     r"[A-Z ]*\s+[A-Za-z0-9+/=]{8,}.*",
     re.DOTALL,
 )
@@ -111,9 +112,14 @@ def _join_redacted_dict(value: dict, policy: Policy) -> dict:
     values, so redaction must cover the same readings: redacting each
     fragment on its own leaves the split credential readable in the
     audit log. Keys are excluded from the join, exactly as in scoring.
-    A match found only on a respelled variant of the join (a case flip,
-    a confusable) is the documented residual: spans cannot be mapped
-    back to values for a variant that changes positions.
+    A match found only on a respelled or decoded variant of the join
+    (a case flip, a confusable, a reversed or base64 split credential)
+    has no spans to map back to values, so it masks every string leaf
+    of the dict instead: leaving the pieces in place would leave the
+    reconstructed credential readable in the audit log. That variant
+    pass runs only on a flat dict (all values are strings); a nested
+    dict gets its own join pass on its own values, so the masking
+    stays as narrow as the split allows.
     """
     patterns = (*policy.credentials, *policy.pii)
     leaves: list[list] = []
@@ -157,6 +163,26 @@ def _join_redacted_dict(value: dict, policy: Policy) -> dict:
                 if pos_map is None:
                     pos_map = _position_map(plain)
                 mark(pos_map[start], pos_map[end - 1] + 1, pattern.name)
+    # Variant-only matches (see the docstring): a decoded or respelled
+    # reading of the join that matches a pattern masks every string
+    # leaf of this flat dict, since no span can say which leaves the
+    # credential came from.
+    if not any(isinstance(item, (dict, list)) for item in value.values()):
+        for pattern in patterns:
+            variant_match = any(
+                has_pattern(pattern, variant)
+                for variant in scan_variants(plain)[1:]
+            ) or (
+                stripped != plain
+                and any(
+                    has_pattern(pattern, variant)
+                    for variant in scan_variants(stripped)[1:]
+                )
+            )
+            if variant_match:
+                for path, _, _, _ in leaves:
+                    overlaps.setdefault(path, pattern.name)
+                break
     if not overlaps:
         return value
 

@@ -68,18 +68,25 @@ report that restates one of them is not a vulnerability.
   through it. Code that calls a tool directly, without asking the gate,
   is not stopped. Callers must enforce verdicts and execute exactly the
   arguments the gate checked.
-- **Secrets.** Credential detection uses regex patterns. Encoded, split,
-  or novel secrets are not detected. A base64 blob with no detectable
-  secret is not caught by the secret check.
+- **Secrets.** Credential detection uses regex patterns plus deterministic
+  decoding: a base64, hex, ROT13, or reversed credential is decoded and
+  checked, singly and in pairs, and a credential split across fields
+  raises the risk score for a human to decide. Novel secrets, triple
+  encodings, and paraphrase still escape it. A base64 blob with no
+  detectable secret is not caught by the secret check.
 - **SQL.** The SQL classifier rejects non-SELECT statements, stacked
   statements, and SELECT INTO. It is not a complete SQL parser or a
   sandbox. SELECT statements can have engine-specific effects or
   consume resources. Use a read-only, constrained database executor.
 - **Taint.** Taint tracks bounded matching fragments and word shingles
   from observations the caller reports. It tracks fragments, not intent
-  or meaning. Base64, paraphrase that preserves no four-content-word
-  run, fragments under 8 characters, and content outside the caps can
-  escape it. Observations the caller never reports create no taint.
+  or meaning. Paraphrase that preserves no four-content-word run,
+  fragments under 8 characters, and content outside the caps can escape
+  it. An encoded sentence is decoded and checked, including a sentence
+  split across calls, except where the decode budget runs out: the
+  decode check is opportunistic, so a long filler before an encoded
+  sentence can leave it unchecked. Observations the caller never
+  reports create no taint.
 - **Audit log.** The hash chain detects accidental corruption and
   tampering by anyone who does not hold a prior head hash. It does NOT
   stop an attacker with full write access to the SQLite file who

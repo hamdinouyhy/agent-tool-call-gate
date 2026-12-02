@@ -415,7 +415,7 @@ scripts below, run from the repository root with the project Python.
 | `mcp_server/server.py` | MCP server, stdio by default, streamable HTTP with `--transport streamable-http` |
 | `mcp_server/check_client.py` | End-to-end stdio MCP client, starts its own server |
 | `mcp_server/check_http_client.py` | End-to-end HTTP MCP client, starts its own server |
-| `benchmark/run_benchmark.py` | Multi-turn benchmark replay (52 attacks, 34 benign) |
+| `benchmark/run_benchmark.py` | Multi-turn benchmark replay (58 attacks, 34 benign) |
 | `fuzz/run_fuzz.py` | Seeded fuzzer over generated attacks and benign calls |
 
 ```python

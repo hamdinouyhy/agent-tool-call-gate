@@ -94,8 +94,14 @@ agent's recent outbound stream joined to the current call's leaves.
   the joined candidate to at most 384 chars.
 - The 512-char buffer cap holds at least four maximal chunks, so a
   chunked send interleaved with up to ~400 chars of other payload
-  still joins. Interleaving more than the buffer holds breaks the
-  join; that is the documented residual.
+  has the capacity to join. Capacity is necessary but not
+  sufficient: junk words at a junction fuse the spanning word
+  windows and drop the spanning shingle count below the >= 2
+  threshold, so a send with junk words at every junction evades
+  the join. Punctuation or spaces between chunks do not break the
+  word windows, and a later junction with at least 2 clean
+  spanning shingles still catches. Interleaving more than the
+  buffer holds breaks the join; that is the documented residual.
 
 ## Amendment A1 (measured, 2 Dec 2026): only junction-spanning evidence counts
 
