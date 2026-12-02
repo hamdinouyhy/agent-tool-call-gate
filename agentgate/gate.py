@@ -252,7 +252,13 @@ def _raw_identity(value: Any, policy: Policy) -> str:
         return "invalid"
     if cleaned != value:
         return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
-    if _safe_name(value, policy) != value or _safe_name(cleaned, policy) != cleaned:
+    # A printable id is sanitised once, not once for the raw id and once
+    # again for the identical cleaned id: _safe_name runs the full
+    # redaction pass, so the duplicate call paid for it twice per
+    # evaluate (CI latency fix, Dec 2026). When the cleaned id differs
+    # the check above already returned, so reaching here means the two
+    # values are the same string and one call decides both.
+    if _safe_name(value, policy) != value:
         return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
     return cleaned
 
@@ -892,3 +898,13 @@ class Gate:
 
     def close(self) -> None:
         self.audit.close()
+        # The memoisation caches are process-wide, so without this they
+        # would retain raw argument strings, including denied
+        # credentials, after this gate is done (CI latency fix review,
+        # Dec 2026). Releasing them here is the lifecycle boundary: a
+        # later gate rebuilds what it needs, and no secret outlives
+        # its gate. Clearing is safe for any other live gate in the
+        # same process: it only turns later hits into recomputation,
+        # never into a wrong result.
+        scan_variants.cache_clear()
+        has_pattern.cache_clear()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import functools
 import re
 import unicodedata
 from urllib.parse import unquote
@@ -251,7 +252,7 @@ def _single_space_joins(value: str, cap: int = 32) -> list[str]:
     return out
 
 
-def scan_variants(value: str) -> tuple[str, ...]:
+def _build_scan_variants(value: str) -> tuple[str, ...]:
     normalized = normalize_text(value)
     folded = fold_confusables(normalized)
     decoded = percent_decode(normalized)
@@ -317,6 +318,48 @@ def scan_variants(value: str) -> tuple[str, ...]:
         variants.append(canonical_reading)
         variants.append(canonical_reading.upper())
     return tuple(dict.fromkeys(variants))
+
+
+# Memoised variant construction (CI latency fix, Dec 2026): one evaluate
+# scans the same leaf in scoring, the credential check, and redaction,
+# so rebuilding the variants each time paid the decode work 4-5 times
+# over (27,384 builds for 1,489 distinct strings in the 1000-case
+# mixed loop). The cache is safe because the builder is a pure function
+# of the string and callers only iterate or slice the result, never
+# mutate it. Short leaves (at most 1024 chars) use the 512-entry
+# cache, where the repeats are; 512 was measured to perform identically
+# to 2048 on the mixed loop (2.66/2.89/2.63 ms per call vs 2.80/2.81/2.64),
+# and it quarters the worst-case retained memory: a 1024-char leaf can
+# retain about 325 KiB of variants, so 512 entries bound the cache at
+# about 162 MiB in the pathological case (realistic leaves are far
+# smaller, tens of KiB each). Long leaves use a second, tiny cache
+# (4 entries): the repeats within one evaluate still hit, but at most
+# four large variant sets are retained, so the memory stays bounded
+# (an 8 KiB leaf builds on the order of 1 MB of variants). Inputs over
+# 8192 chars cannot occur (the input limit), and are built uncached.
+_SCAN_CACHE_MAX_LEN = 1024
+_SCAN_CACHE_MAX_LONG_LEN = 8192
+_scan_variants_cached = functools.lru_cache(maxsize=512)(_build_scan_variants)
+_scan_variants_cached_long = functools.lru_cache(maxsize=4)(_build_scan_variants)
+
+
+def scan_variants(value: str) -> tuple[str, ...]:
+    if len(value) <= _SCAN_CACHE_MAX_LEN:
+        return _scan_variants_cached(value)
+    if len(value) <= _SCAN_CACHE_MAX_LONG_LEN:
+        return _scan_variants_cached_long(value)
+    return _build_scan_variants(value)
+
+
+scan_variants.cache_info = _scan_variants_cached.cache_info
+
+
+def _scan_variants_cache_clear() -> None:
+    _scan_variants_cached.cache_clear()
+    _scan_variants_cached_long.cache_clear()
+
+
+scan_variants.cache_clear = _scan_variants_cache_clear
 
 
 # Decode readings (Phase 5 K1): a credential or secret carried

@@ -637,3 +637,106 @@ the 86 leaked ids identical to run 16's.
 - The benchmark and fuzzer re-runs after the fix-round-2 changes are
   recorded in `docs/phase5-parent-verification.md` and
   `docs/FUZZ_RESULTS.md`.
+
+## CI latency fix round (3 Dec 2026, branch `fix/phase-5-ci-latency`)
+
+Remote CI run 46953785658 on dd050a5 failed twice on timing tests
+only, razor-thin margins, 0 verdict failures (attempt 1: p50 4.775 ms
+pass, p95 36.241 ms fail; attempt 2: p50 5.365 ms fail by 0.365 ms,
+email scan 0.0512 s vs bound 0.05 s). The fix is pure memoisation
+plus one dedupe, no bound loosened, no detection touched:
+
+- `agentgate/normalize.py`: `scan_variants` memoised (builder moved
+  to `_build_scan_variants`; 512-entry cache for leaves up to 1024
+  chars, 4-entry cache for leaves up to 8192 chars; over 8192 chars
+  built uncached).
+- `agentgate/matching.py`: `has_pattern` memoised ONLY for long
+  texts (over 1024 chars, up to the 64 KiB input limit; 128 entries).
+  Short texts stay uncached by measurement.
+- `agentgate/gate.py`: `_raw_identity` calls `_safe_name` once for a
+  printable id instead of twice; `Gate.close()` clears both
+  memoisation caches so no raw argument string outlives its gate.
+- `tests/test_perf_cache.py`: 8 tests pinning the memoisation,
+  the 1024/1025 boundary, cross-policy cache separation, and cache
+  release on close.
+
+Measured (clean, unprofiled, `:memory:` DB, 1000-case mixed loop):
+main 9aea8f6 1.26 ms/call; pre-fix branch 6.16 ms/call; post-fix
+2.82-2.96 ms/call (54% cut, 2.3x main, the honest cost of the Phase 5
+detection). Cold-process email evaluate 0.036-0.041 s (bound 0.05 s).
+Full suite 619 passed / 3 failed (the same 3 timing tests that fail
+identically on main on this VM; 0 verdict failures). Benchmark re-run
+0/58 leaks, 0/34 benign denied, $0. Determinism 0 mismatches x3
+seeds (allow 472 / deny 404 / ask 124). Fuzzer NOT re-run: the change
+does not touch detection (pure memoisation + dedupe); run 17 stands.
+No new Phase 5 test is unnecessarily slow: the slowest 10 are all
+pre-existing heavy tests (benchmark runner 182 s, file-backed latency
+62 s, fuzz determinism 60 s on this VM); no coverage deleted.
+
+### Codex review (gpt-6.1-terra, xhigh, fix diff only) — NOT READY, 4 findings
+
+Log: `hidden_files/codex-ci-latency-review.log`. Prompt:
+`hidden_files/codex-ci-latency-prompt.txt`.
+
+1. **Blocker, ruff I001 in tests/test_perf_cache.py:62** (import block
+   in the new has_pattern test). Probe-confirmed (ruff 0.17.6).
+   Fixed with `ruff check --fix`; re-run clean.
+2. **Major, cache memory bounds.** Probe-confirmed and measured: a
+   1024-char leaf retains about 325 KiB of variants, so a 2048-entry
+   short cache projects to about 650 MiB; a 7,100-char leaf retains
+   about 1.85 MiB. Fixed by measurement: short cache 2048 to 512
+   entries performs identically on the mixed loop (2.66/2.89/2.63 ms
+   per call vs 2.80/2.81/2.64), quartering the worst case to about
+   162 MiB pathological (realistic leaves are tens of KiB each);
+   256 and 128 entries thrash (3.27-3.53 ms per call). The
+   has_pattern long cache now only caches texts up to the 64 KiB
+   input limit, so it cannot retain an arbitrarily large string
+   (bounded at 128 x 64 KiB). Per-evaluate cache scoping was measured
+   and REJECTED: 3.89-5.53 ms per call, over the 3.5 ms target and
+   near the 5 ms bound.
+3. **Major, process-wide caches retain raw credentials after gate
+   close.** Probe-confirmed (a denied AWS key was still cached after
+   close). Fixed: `Gate.close()` now clears both caches; test
+   `test_gate_close_releases_memoisation_caches` pins currsize 0
+   after close. Residual, documented: a gate that is never closed in
+   a long-running process retains argument strings until eviction;
+   callers handling secrets should close gates per session.
+4. **Minor, test strength.** The shared-across-checks test asserted
+   only aggregate hits, so it passed even with the body rebuilt
+   uncached in two checks. Fixed: the test now asserts per-leaf
+   reuse across risk scoring and the credential check (second scoring
+   pass and credential pass add hits but zero new misses). Added
+   boundary tests (matching and non-matching at 1024/1025 chars),
+   a cross-policy test (same name, different regex, no shared cached
+   result), and fixed the file's stale claim that has_pattern is
+   entirely uncached. All 8 tests pass; ruff clean.
+
+Codex also confirmed: shared tuples are immutable for validated
+gate inputs; pattern keys include the regex and prefilter, so
+same-named patterns do not collide; the identity dedupe is
+equivalent with the current deterministic sanitiser. No re-review
+was run after the fixes; the fixes are small, measured, and covered
+by the new tests above (parent to judge whether a re-review is owed).
+
+### Gemini review (gemini-3.5-flash-lite) — APPROVE WITH CHANGES, 1 finding
+
+Log: `hidden_files/gemini-ci-latency-review.txt` (raw JSON:
+`hidden_files/gemini-ci-latency-review.json`). Prompt/script:
+`hidden_files/gemini_ci_latency_review.py`.
+
+1. **Major, Pattern hashability for the has_pattern cache key.**
+   Gemini worried a frozen dataclass holding a compiled regex might
+   be unhashable, or that a name-only hash could collide across
+   policies. **Probe-REFUTED:** `Pattern` is `@dataclass(frozen=True)`,
+   `re.Pattern` is hashable, `hash(pattern)` works, same-name
+   different-regex patterns are unequal with unequal hashes, and
+   identical patterns are equal with equal hashes. Inequality only
+   ever causes a cache miss, never a wrong hit. The cross-policy
+   test above pins this. Gemini's "under 50 MB total across caches"
+   claim was also wrong (Codex measured up to 650 MiB worst case at
+   2048 entries); the 512-entry bound above is the measured answer.
+
+Gemini otherwise approved the architecture: builder purity, tuple
+immutability, boundary consistency (both paths run identical logic),
+_raw_identity equivalence, non-vacuous tests, no new fail-open /
+ReDoS / unbounded-work path, lru_cache thread-safe under the GIL.
