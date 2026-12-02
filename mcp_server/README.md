@@ -11,7 +11,7 @@ python3.12 -m venv .venv
 FastMCP 4.2.6 (with MCP SDK 2.3.0) was verified. Installing dependencies requires
 network access; the server and client make no paid API calls and use no LLM.
 
-Run the server as a stdio MCP subprocess from an MCP client:
+Run the server as a stdio MCP subprocess from an MCP client (the default):
 
 ```sh
 .venv/bin/python mcp_server/server.py
@@ -40,6 +40,38 @@ which the gate denies as tainted. The client hides the brief in its log. Finally
 it verifies the audit chain and prints its head. It exits nonzero if any
 expectation fails. Tool results are structured objects with `verdict` and
 `reasons`; an `ask` or `deny` does not execute the tool.
+
+## HTTP transport
+
+Generate a token in your shell and start a streamable HTTP server:
+
+```sh
+export MCP_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+.venv/bin/python mcp_server/server.py --transport streamable-http
+```
+
+HTTP refuses to start if `MCP_AUTH_TOKEN` is unset or empty. A client must
+send `Authorization: Bearer <token>` on every request. The endpoint defaults to
+`http://127.0.0.1:8000/mcp`; use `--host`, `--port`, and `--path` to change
+it. HTTP binds only to loopback addresses (or `localhost`). HTTP access logs
+are disabled so request paths and query strings are not logged.
+
+Run the standalone HTTP check, which starts its own server with a generated,
+test-only token and verifies the same gate and audit behavior as the stdio
+check, plus missing- and wrong-token rejection:
+
+```sh
+.venv/bin/python mcp_server/check_http_client.py
+```
+
+## Threat model
+
+The shared token is for local or trusted use only. The server does not provide
+TLS; the deployer is responsible for TLS termination when needed. Rotate the
+token and never commit it. There is no per-user authorization or OAuth: anyone
+with the token has the same access. Stdio remains the no-auth local default.
+
+## Gate and audit behavior
 
 After executing an allowed `read_file` or `query_db`, the server reports the
 actual file content or JSON-serialized rows to its own gate. Failed and denied
@@ -73,8 +105,7 @@ with `mode=ro`, enables `query_only`, and blocks attachments, detachment, and
 PRAGMAs. This is not a general SQL sandbox or a resource limit for expensive
 queries.
 
-This version supports **stdio only**, has **no server authentication**, and is
-intended for a trusted local client. The audit is single-writer: do not share its
-database between processes. Verification compares against the gate's in-memory
-head; detecting a complete chain replacement after restart requires keeping a head
-independently outside the workspace.
+The audit is single-writer: do not share its database between processes.
+Verification compares against the gate's in-memory head; detecting a complete
+chain replacement after restart requires keeping a head independently outside
+the workspace.
