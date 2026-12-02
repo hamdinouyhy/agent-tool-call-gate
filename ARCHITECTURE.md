@@ -31,8 +31,7 @@ sitting, with a measured attack suite instead of a marketing claim.
 - Taint works only on allowed read results the caller reports via `observe()`.
   It tracks bounded matching fragments, not intent or semantic meaning; base64,
   paraphrase, fragments under 16 characters and content outside the caps can
-  escape it. Re-observation replaces old fingerprints and can expose old text
-  in subsequent audit entries unless another redaction rule matches.
+  escape it. The per-agent cap can evict older fingerprints.
 - The audit hash chain detects accidental corruption and tampering by anyone who
   does not hold a prior head hash. It does NOT stop an attacker with full write
   access to the SQLite file who rewrites the whole chain from scratch. Detection
@@ -217,9 +216,11 @@ After a successful allowed `read_file` or `query_db`, the caller must report
 the actual result string with `gate.observe(decision.call_id, result)` on the
 same gate instance, and use the same `agent_id` for subsequent proposals. A
 non-string result raises `TypeError`; an unknown, non-read or non-allowed call
-raises `ValueError`. Public reads add no taint. Restricted paths are matched by
-normalized path components; restricted SQL tables are extracted conservatively,
-with an uncertain source treated as restricted when restrictions are set.
+raises `ValueError`. A pre-restart read cannot be observed after reopening: it
+raises `ValueError`, although stored taint still enforces. Public reads add no
+taint. Restricted paths are matched by normalized path components; restricted
+SQL tables are extracted conservatively, with an uncertain source treated as
+restricted when restrictions are set.
 
 Restricted observations are NFKC-normalized, stripped of selected format
 characters, lowercased, split on newlines, then whitespace is collapsed within
@@ -228,8 +229,9 @@ Only the first 64 KiB and at most 200 fragments per observation are considered;
 fragments shorter than 16 characters are skipped. At most 2,000 fingerprints
 per agent are retained, and at most 500 candidate fragments are checked per
 call. Fingerprints persist in SQLite across reopening, but raw observations
-are not stored by `observe()`. Re-observing the same call replaces its previous
-fingerprints, leaving any independently observed fingerprints intact.
+are not stored by `observe()`. Re-observing a call adds new fingerprints to its
+existing taint; duplicate fragments do not add rows, and the eviction cap still
+applies.
 
 Tainted writes to non-restricted paths or tables and uploads are denied;
 tainted email asks and includes `tainted_content:arguments.<field>`. The gate
@@ -255,17 +257,19 @@ receives the original checked SQL.
 The lexer skips comments, handles quoted strings and identifiers, and accepts a
 SELECT or a WITH chain whose CTE bodies and final statement are SELECT-shaped.
 It rejects other starts (`sql:not_select`), additional statements (`sql:stacked`),
-and unquoted INTO (`sql:select_into`). Quoted keywords do not count. This narrow
-classifier is not a complete grammar or a substitute for a read-only connection.
+and unquoted INTO outside an `AS` alias (`sql:select_into`). Quoted keywords do
+not count. This narrow classifier is not a complete grammar or a substitute for
+a read-only connection.
 
 ### Clean nested updates
 
 The default policy opts in only `update_row` to `allow_nested_clean`. It relaxes
 an ask only for nested arguments that pass all previous checks, remain below the
-score threshold, and contain no normalized opaque alphanumeric token of at
-least 16 characters with both letters and digits. Flat updates still ask. This
-heuristic can miss encoded content and can ask for benign structured IDs; it
-removes a human checkpoint for eligible writes.
+score threshold, and contain no normalized opaque token of at least 16 characters
+with a letter after `.`, `_`, and `-` are removed. Spaces are not removed. Flat
+updates still ask. This heuristic can miss encoded content and can ask for benign
+structured IDs or long dotted names; it removes a human checkpoint for eligible
+writes.
 
 The email PII matcher uses a bounded window of 128 characters before each `@`
 and 256 starting at `@`. This is a ratification-needed deviation from the

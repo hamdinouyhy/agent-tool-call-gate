@@ -19,7 +19,10 @@ _CONFUSABLES = str.maketrans(
         "ј": "j",
         "ѕ": "s",
         "і": "i",
+        "ı": "i",
         "ї": "i",
+        "Ӏ": "l",
+        "ӏ": "l",  # Casefolded form of U+04C0.
         "ґ": "r",
         "ο": "o",
         "ρ": "p",
@@ -32,7 +35,8 @@ _CONFUSABLES = str.maketrans(
         "μ": "u",
     }
 )
-_OPAQUE = re.compile(r"[A-Za-z0-9+/=_-]{16,}\Z")
+_OPAQUE = re.compile(r"[A-Za-z0-9+/=]{16,}\Z")
+_OPAQUE_SEPARATORS = str.maketrans("", "", "._-")
 
 
 def percent_decode(value: str) -> str:
@@ -71,9 +75,6 @@ def scan_variants(value: str) -> tuple[str, ...]:
 
 
 def is_opaque(value: str) -> bool:
-    value = normalize_text(value)
-    return bool(
-        _OPAQUE.fullmatch(value)
-        and re.search("[A-Za-z]", value)
-        and re.search("[0-9]", value)
-    )
+    # Spaces separate words; stripping them would flag natural-language text.
+    value = normalize_text(value).translate(_OPAQUE_SEPARATORS)
+    return bool(_OPAQUE.fullmatch(value) and re.search("[A-Za-z]", value))

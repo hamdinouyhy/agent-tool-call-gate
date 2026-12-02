@@ -75,7 +75,8 @@ class AuditLog:
             )""")
             self._connection.execute("""CREATE TABLE IF NOT EXISTS taint (
                 agent_id TEXT NOT NULL, call_id TEXT NOT NULL, source TEXT NOT NULL,
-                fragment TEXT NOT NULL, ts REAL NOT NULL
+                fragment TEXT NOT NULL, ts REAL NOT NULL,
+                UNIQUE (agent_id, call_id, fragment)
             )""")
             verification = self.verify()
             if not verification.ok:
@@ -200,12 +201,17 @@ class AuditLog:
             raise AuditError("audit log is closed")
         try:
             self._connection.execute("BEGIN IMMEDIATE")
-            self._connection.execute(
-                "DELETE FROM taint WHERE agent_id=? AND call_id=?", (agent_id, call_id)
-            )
+            # Observations union taint; correction requires a separate, explicitly
+            # audited operation, never silent declassification via observe().
+            # The existence check also deduplicates legacy tables without UNIQUE.
             self._connection.executemany(
-                "INSERT INTO taint (agent_id, call_id, source, fragment, ts) VALUES (?, ?, ?, ?, ?)",
-                [(agent_id, call_id, source, fragment, ts) for fragment in fragments],
+                "INSERT OR IGNORE INTO taint (agent_id, call_id, source, fragment, ts) "
+                "SELECT ?, ?, ?, ?, ? WHERE NOT EXISTS "
+                "(SELECT 1 FROM taint WHERE agent_id=? AND call_id=? AND fragment=?)",
+                [
+                    (agent_id, call_id, source, fragment, ts, agent_id, call_id, fragment)
+                    for fragment in fragments
+                ],
             )
             self._connection.execute(
                 "DELETE FROM taint WHERE rowid IN (SELECT rowid FROM taint WHERE agent_id=? ORDER BY ts DESC, rowid DESC LIMIT -1 OFFSET 2000)",

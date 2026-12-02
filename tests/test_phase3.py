@@ -39,6 +39,16 @@ def test_every_listed_tool_confusable(char, expected):
     assert module("normalize").normalize_tool_name(char) == expected
 
 
+@pytest.mark.parametrize("name", ["read_f\u0131le", "read_fi\u04c0e"])
+def test_additional_tool_confusables_deny_as_disguised(tmp_path, name):
+    assert module("normalize").normalize_tool_name(name) == "read_file"
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    decision = gate.evaluate(tool=name, arguments={})
+    assert decision.verdict == "deny"
+    assert decision.reasons == ["disguised_tool:read_file"]
+    gate.close()
+
+
 def test_normalize_text_preserves_percent_and_tool_whitespace_order():
     n = module("normalize")
     assert n.normalize_text("Ａ\u200b%41") == "A%41"
@@ -140,6 +150,7 @@ def test_normalized_pii_affects_score_and_whole_redaction(tmp_path):
         ("SELECT 1; SELECT 2", "sql:stacked"),
         ("SELECT 1;;", "sql:stacked"),
         ("SELECT x INTO t FROM orders", "sql:select_into"),
+        ("SELECT 1 AS into INTO t FROM orders", "sql:select_into"),
         ("SELECT 1; DROP TABLE orders", "sql:stacked"),
     ],
 )
@@ -160,6 +171,22 @@ def test_sql_valid_ctes_literals_comments_and_original_arguments(tmp_path):
     ):
         decision = gate.evaluate(tool="query_db", arguments={"sql": sql})
         assert decision.verdict == "allow" and decision.checked_arguments["sql"] == sql
+    gate.close()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1 AS into FROM orders",
+        "SELECT 1 AS into",
+        "SELECT 1 AS /* comment */ into FROM orders",
+    ],
+)
+def test_sql_into_alias_is_allowed(tmp_path, sql):
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    decision = gate.evaluate(tool="query_db", arguments={"sql": sql})
+    assert decision.verdict == "allow"
+    assert decision.checked_arguments["sql"] == sql
     gate.close()
 
 
@@ -242,6 +269,30 @@ def test_nested_clean_relaxation_guards(tmp_path, fields, verdict):
     gate.close()
 
 
+@pytest.mark.parametrize(
+    "value,opaque",
+    [
+        ("abcdefabcdefabcdef", True),
+        ("abcdefghijabcdefghij", True),
+        ("ABCDEFGHIJKL12.4567", True),
+        ("123456789012345678", False),
+        ("short-token", False),
+        ("1.2.3.4", False),
+        ("www.example.com", False),
+        ("ABCDEFGHIJKL 123456", False),
+    ],
+)
+def test_opaque_token_guard_and_nested_verdict(tmp_path, value, opaque):
+    assert module("normalize").is_opaque(value) is opaque
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    decision = gate.evaluate(
+        tool="update_row",
+        arguments={"table": "orders", "id": 1, "fields": {"meta": {"token": value}}},
+    )
+    assert decision.verdict == ("ask" if opaque else "allow")
+    gate.close()
+
+
 def test_nested_risk_and_budget_still_apply(tmp_path, policy_factory):
     gate = Gate(
         policy_factory(lambda p: p.update(ask_threshold=30)), tmp_path / "audit.db"
@@ -271,6 +322,9 @@ def test_observe_validation_replacement_and_audit_privacy(tmp_path):
     read = observe(gate)
     before = gate.audit.read()
     gate.observe(read.call_id, "Replacement confidential information is private.")
+    count = len(gate.audit.taint_rows())
+    gate.observe(read.call_id, "Replacement confidential information is private.")
+    assert len(gate.audit.taint_rows()) == count
     assert gate.audit.read() == before
     with pytest.raises(TypeError):
         gate.observe(read.call_id, 123)
@@ -286,21 +340,60 @@ def test_observe_validation_replacement_and_audit_privacy(tmp_path):
             arguments={"path": "/tmp/notes.txt", "content": SECRET},
             agent_id="alice",
         ).verdict
-        == "allow"
+        == "deny"
     )
-    assert gate.evaluate(
+    replacement = gate.evaluate(
         tool="write_file",
         arguments={
             "path": "/tmp/notes.txt",
             "content": "Replacement confidential information is private.",
         },
         agent_id="alice",
-    ).reasons == ["tainted_content:arguments.content"]
+    )
+    assert replacement.verdict == "deny"
+    assert replacement.reasons == ["tainted_content:arguments.content"]
     gate.close()
+    assert SECRET.encode() not in (tmp_path / "audit.db").read_bytes()
     assert (
         b"Replacement confidential information"
         not in (tmp_path / "audit.db").read_bytes()
     )
+
+
+def test_observe_accepts_raw_sanitized_call_id(tmp_path):
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    raw_id = "call-AKIAIOSFODNN7EXAMPLE-1"
+    read = gate.evaluate(
+        tool="read_file",
+        arguments={"path": "/home/agent/private/source.txt"},
+        call_id=raw_id,
+        agent_id="alice",
+    )
+    assert read.verdict == "allow" and read.call_id != raw_id
+    gate.observe(raw_id, SECRET)
+    gate.observe(read.call_id, SECRET)
+    write = gate.evaluate(
+        tool="write_file",
+        arguments={"path": "/tmp/notes.txt", "content": SECRET},
+        agent_id="alice",
+    )
+    assert write.verdict == "deny"
+    assert write.reasons == ["tainted_content:arguments.content"]
+    gate.close()
+
+
+@pytest.mark.parametrize("invalid_id", [None, 123, "x" * 257])
+def test_observe_invalid_id_cannot_resolve_literal_invalid(tmp_path, invalid_id):
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    read = gate.evaluate(
+        tool="read_file",
+        arguments={"path": "/home/agent/private/source.txt"},
+        call_id="invalid",
+    )
+    assert read.verdict == "allow"
+    with pytest.raises(ValueError):
+        gate.observe(invalid_id, SECRET)
+    gate.close()
 
 
 def test_taint_fragments_normalization_sessions_and_restart(tmp_path):
@@ -572,6 +665,32 @@ def test_existing_audit_database_gains_state_tables(tmp_path):
         }
     assert {"seen_calls", "taint"} <= names
     assert gate.audit.verify().ok
+    gate.close()
+
+
+def test_existing_taint_table_without_unique_constraint_deduplicates(tmp_path):
+    db = tmp_path / "audit.db"
+    gate = Gate(DEFAULT_POLICY, db)
+    gate.close()
+    with sqlite3.connect(db) as conn:
+        conn.execute("DROP TABLE taint")
+        conn.execute(
+            "CREATE TABLE taint (agent_id TEXT NOT NULL, call_id TEXT NOT NULL, "
+            "source TEXT NOT NULL, fragment TEXT NOT NULL, ts REAL NOT NULL)"
+        )
+    gate = Gate(DEFAULT_POLICY, db)
+    read = observe(gate)
+    other = "Replacement confidential information is private."
+    gate.observe(read.call_id, other)
+    gate.observe(read.call_id, other)
+    assert len(gate.audit.taint_rows()) == 2
+    for text in (SECRET, other):
+        write = gate.evaluate(
+            tool="write_file",
+            arguments={"path": "/tmp/notes.txt", "content": text},
+            agent_id="alice",
+        )
+        assert write.reasons == ["tainted_content:arguments.content"]
     gate.close()
 
 

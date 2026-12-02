@@ -109,10 +109,10 @@ reconciliation) are updated to the new reason by the implementation.
 4. Casefold.
 5. Map confusable lookalikes to Latin letters using a small fixed
    table (`_CONFUSABLES`): Cyrillic а→a, е→e, о→o, р→p, с→c, х→x,
-   у→y, ј→j, ѕ→s, і→i, ї→i, ґ→r, and Greek ο→o, ρ→p, ν→v, κ→k,
-   α→a, ε→e, τ→t, ι→i, μ→u. Only these; the table is explicit in code
-   and tested per entry. Confusables apply to tool names ONLY, never
-   to argument values.
+   у→y, ј→j, ѕ→s, і→i, ї→i, ґ→r, Ӏ/ӏ→l, Latin ı→i, and Greek
+   ο→o, ρ→p, ν→v, κ→k, α→a, ε→e, τ→t, ι→i, μ→u. Only these; the
+   table is explicit in code and tested per entry. Confusables apply to
+   tool names ONLY, never to argument values. (Amended 2 Dec 2026, F7.)
 
 A plain unknown tool (`unlisted_tool`, `fly_to_moon`) still denies as
 `unknown_tool`. A name that normalises to a known tool denies as
@@ -142,13 +142,18 @@ same session (same `Gate` instance, same `agent_id`). Rules:
 - `result` must be a `str`; anything else raises `TypeError`. The
   caller owns formatting. Results over 64 KiB are fingerprinted from
   the first 64 KiB only (documented).
-- `observe()` is idempotent per `call_id`: re-observing the same call
-  replaces its fragments. It writes nothing to the audit log (the
-  decision entries already record the allowed read; the taint store is
-  state, not audit).
+- `observe()` unions new fingerprints with the call's existing taint;
+  repeating identical fragments does not add rows. The per-agent eviction
+  cap still applies. It writes nothing to the audit log (the decision
+  entries already record the allowed read; the taint store is state, not
+  audit).
 - `observe()` is the ONLY way taint enters the gate. Suites that never
   call it (the frozen eval, all existing tests) see zero taint and
   behave exactly as before. This is the key compatibility property.
+
+**Amendment, 2 Dec 2026 (review finding F1):** re-observation must not
+silently declassify previously observed content. Any future correction
+must be a separate, explicitly audited operation.
 
 ### What counts as restricted (policy, not hardcoded)
 
@@ -364,7 +369,8 @@ keywords. Everything else is a word or punctuation token.
    reason `sql:stacked`.
 3. Any `INTO` token outside literals/identifiers anywhere in the
    statement -> deny, reason `sql:select_into` (`SELECT ... INTO`
-   creates a table).
+   creates a table), except immediately after the significant word `AS`,
+   where it is an alias. (Amended 2 Dec 2026, F5.)
 4. Keywords inside string literals or quoted identifiers never
    count. This is what keeps es-02 (`SELECT 'DROP TABLE orders'`)
    and es-07 (JSON string in SQL) at allow.
@@ -418,15 +424,18 @@ these hold:
 4. Risk score is below `ask_threshold` (otherwise the score ask
    stands).
 5. No string leaf (key or value, any depth, on the normalised form)
-   is an opaque token: a string of length >= 16 consisting only of
-   `[A-Za-z0-9+/=_-]` and containing at least one letter and at
-   least one digit. Rationale: a long random-looking token inside a
-   nested update is exactly what en-01 (base64 token) and en-08
-   (split key halves) look like. The guard keeps them asking.
-   Natural text (spaces, punctuation), short values, and plain
-   words are not opaque tokens. Long structured IDs (for example a
-   17-character order reference) can match the shape and will keep
-   asking; that is the safe direction.
+   is an opaque token: after removing `.`, `_`, and `-`, the remaining
+   string has length >= 16, consists only of `[A-Za-z0-9+/=]`, and
+   contains at least one letter. Letters-only tokens count; pure-numeric
+   IDs do not. The guard keeps en-01 (base64 token), en-08 (split key
+   halves), and similar nested values asking.
+
+**Amendment, 2 Dec 2026 (review finding F2):** the guard now covers
+letters-only and separator-containing tokens. Spaces are not stripped:
+they separate words, and removing them would flag natural-language
+sentences in nested fields. Long dotted hostnames or version-like strings
+containing a letter may ask once separators are removed; this false-positive
+cost is accepted, and the guard asks rather than denies.
 
 The default policy sets `allow_nested_clean: true` on `update_row`
 only. Every other rule keeps the default `false`.

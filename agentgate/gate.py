@@ -317,6 +317,9 @@ class Gate:
         """Report an allowed read result, fingerprinting at most its first 64 KiB."""
         if not isinstance(result, str):
             raise TypeError("result must be a string")
+        if type(call_id) is not str or len(call_id) > 256:
+            raise ValueError("call is not an allowed read in this session")
+        call_id = _safe_name(call_id, self.policy)
         observation = self._allowed_reads.get(call_id)
         if observation is None:
             raise ValueError("call is not an allowed read in this session")

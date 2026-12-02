@@ -124,7 +124,10 @@ def classify_sql(sql: str) -> str | None:
     ]
     if semicolons and (len(semicolons) > 1 or semicolons[0] != len(tokens) - 1):
         return "sql:stacked"
-    if any(_keyword(token, "INTO") for token in tokens):
+    if any(
+        _keyword(token, "INTO") and (i == 0 or not _keyword(tokens[i - 1], "AS"))
+        for i, token in enumerate(tokens)
+    ):
         return "sql:select_into"
     return None
 

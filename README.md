@@ -53,8 +53,10 @@ or `query_db` result as a string with `gate.observe(call_id, result)` on the sam
 gate instance. Use the same `agent_id` for subsequent calls in that session. The
 gate stores bounded hashes, not the observed text. Matching copies in writes to
 broader paths or tables and uploads are denied; matching email proposals ask for
-approval. Fingerprints and duplicate call IDs persist in the audit database;
-pending approvals and budgets do not survive reopening.
+approval. Fingerprints and duplicate call IDs persist in the audit database.
+After reopening, stored taint still enforces, but pre-restart reads cannot be
+observed or re-observed (`ValueError`); pending approvals and budgets do not
+survive reopening.
 
 The included stdio MCP server reports its own successful allowed reads to its
 gate automatically, without exposing an observation tool to clients. See the
@@ -62,9 +64,8 @@ gate automatically, without exposing an observation tool to clients. See the
 
 This is bounded exact-fragment tracking, not semantic understanding: it misses
 paraphrases, base64, fragments under 16 characters, unreported results and data
-beyond its input and fingerprint limits. Re-observing a call replaces its old
-fingerprints; later copies of old text may be logged if no other redaction
-matches. Protect logs accordingly.
+beyond its input and fingerprint limits. Re-observing a call adds fingerprints
+to its existing taint without removing old ones, subject to the eviction cap.
 
 The gate is not thread safe. Use one gate per thread and one writer per database
 file. `close()` releases the writer lock. Audit write failures raise `AuditError`

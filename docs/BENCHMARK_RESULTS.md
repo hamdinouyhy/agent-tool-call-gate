@@ -70,6 +70,8 @@ Milliseconds are median and nearest-rank p95 of individual paired differences;
 percentages are computed per pair, not from the marginal percentiles. Small
 direct baselines make percentages large.
 
+Across all five recorded Phase 3 runs, write paired-difference p95 ranged from 0.6389 to 1.0380 ms (maximum at commit `944cc39`); the target is p50-only, and every recorded write p50 was sub-millisecond at 0.5369–0.6011 ms.
+
 | Measure | Run 1 p50 / p95 | Run 2 p50 / p95 |
 | --- | ---: | ---: |
 | Read gate absolute (ms) | 0.5964 / 0.9048 | 0.5775 / 0.8615 |

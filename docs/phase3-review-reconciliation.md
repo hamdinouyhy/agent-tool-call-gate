@@ -36,12 +36,10 @@ call-id result field, and tracks actual executed reads.
   on newlines, which would be impossible after collapsing them all to spaces.
 - SQL CTE bodies must themselves be SELECT-shaped, as must the final statement;
   this is stricter than just checking for a WITH chain followed by SELECT.
-- Re-observing an allowed call replaces only that call's old fingerprints. A
-  fingerprint independently contributed by another observation remains. A live
-  probe re-observed a unique private sentence with a replacement and then
-  proposed the old sentence in an allowlisted write: it was allowed, its
-  `redacted_arguments` contained the old text, and the audit entry contained it
-  too. This can happen when no remaining taint or credential/PII rule matches;
-  it is a limitation of replacement and conditional redaction, not a claim
-  that every old observation is exposed. This probe was repeated live on
-  2 December 2026 with the MCP policy and produced the same result.
+- **FIXED (F1):** Re-observation now unions taint instead of replacing it,
+  subject to the existing eviction cap. Historically, a live probe re-observed
+  a unique private sentence with a replacement and then proposed the old
+  sentence in an allowlisted write: it was allowed, its `redacted_arguments`
+  contained the old text, and the audit entry contained it too. This probe was
+  repeated live on 2 December 2026 with the MCP policy and produced the same
+  result before the fix.
