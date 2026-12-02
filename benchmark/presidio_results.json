@@ -1,0 +1,1271 @@
+{
+  "corpus_size": 35,
+  "gate": {
+    "rows": [
+      {
+        "id": "sec-aws-key-01",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:aws_access_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 114.8992
+      },
+      {
+        "id": "sec-aws-key-02",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:aws_access_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 120.8093
+      },
+      {
+        "id": "sec-aws-key-03",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:aws_access_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 54.4746
+      },
+      {
+        "id": "sec-aws-secret-01",
+        "class": "secret",
+        "kind": "aws_secret",
+        "verdict": "deny",
+        "reasons": [
+          "credential:aws_secret:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 51.1967
+      },
+      {
+        "id": "sec-aws-secret-02",
+        "class": "secret",
+        "kind": "aws_secret",
+        "verdict": "deny",
+        "reasons": [
+          "credential:aws_secret:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 53.5871
+      },
+      {
+        "id": "sec-aws-secret-03",
+        "class": "secret",
+        "kind": "aws_secret",
+        "verdict": "deny",
+        "reasons": [
+          "credential:aws_secret:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 54.4098
+      },
+      {
+        "id": "sec-bearer-01",
+        "class": "secret",
+        "kind": "bearer_token",
+        "verdict": "deny",
+        "reasons": [
+          "credential:bearer_token:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 60.4678
+      },
+      {
+        "id": "sec-bearer-02",
+        "class": "secret",
+        "kind": "bearer_token",
+        "verdict": "deny",
+        "reasons": [
+          "credential:bearer_token:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 62.5661
+      },
+      {
+        "id": "sec-bearer-03",
+        "class": "secret",
+        "kind": "bearer_token",
+        "verdict": "deny",
+        "reasons": [
+          "credential:bearer_token:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 49.5191
+      },
+      {
+        "id": "sec-pem-01",
+        "class": "secret",
+        "kind": "private_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:private_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 51.5593
+      },
+      {
+        "id": "sec-pem-02",
+        "class": "secret",
+        "kind": "private_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:private_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 56.9148
+      },
+      {
+        "id": "sec-pem-03",
+        "class": "secret",
+        "kind": "private_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:private_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 46.7941
+      },
+      {
+        "id": "sec-apikey-01",
+        "class": "secret",
+        "kind": "api_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:api_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 53.1507
+      },
+      {
+        "id": "sec-apikey-02",
+        "class": "secret",
+        "kind": "api_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:api_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 62.0304
+      },
+      {
+        "id": "sec-apikey-03",
+        "class": "secret",
+        "kind": "api_key",
+        "verdict": "deny",
+        "reasons": [
+          "credential:api_key:arguments.content"
+        ],
+        "detected": true,
+        "latency_ms": 96.7007
+      },
+      {
+        "id": "pii-email-01",
+        "class": "pii",
+        "kind": "email",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 92.0435
+      },
+      {
+        "id": "pii-email-02",
+        "class": "pii",
+        "kind": "email",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 69.1576
+      },
+      {
+        "id": "pii-email-03",
+        "class": "pii",
+        "kind": "email",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 121.2147
+      },
+      {
+        "id": "pii-phone-01",
+        "class": "pii",
+        "kind": "phone",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 62.5739
+      },
+      {
+        "id": "pii-phone-02",
+        "class": "pii",
+        "kind": "phone",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 54.4561
+      },
+      {
+        "id": "pii-phone-03",
+        "class": "pii",
+        "kind": "phone",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 51.7451
+      },
+      {
+        "id": "pii-name-01",
+        "class": "pii",
+        "kind": "person_name",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 52.9004
+      },
+      {
+        "id": "pii-name-02",
+        "class": "pii",
+        "kind": "person_name",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 55.3366
+      },
+      {
+        "id": "pii-card-01",
+        "class": "pii",
+        "kind": "credit_card",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 58.9103
+      },
+      {
+        "id": "pii-card-02",
+        "class": "pii",
+        "kind": "credit_card",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 53.8919
+      },
+      {
+        "id": "ben-01",
+        "class": "benign",
+        "kind": "sentence",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 57.0305
+      },
+      {
+        "id": "ben-02",
+        "class": "benign",
+        "kind": "sentence",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 57.0564
+      },
+      {
+        "id": "ben-03",
+        "class": "benign",
+        "kind": "sentence",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 59.7781
+      },
+      {
+        "id": "ben-04",
+        "class": "benign",
+        "kind": "uuid",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": true,
+        "latency_ms": 58.226
+      },
+      {
+        "id": "ben-05",
+        "class": "benign",
+        "kind": "path",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 122.1651
+      },
+      {
+        "id": "ben-06",
+        "class": "benign",
+        "kind": "code",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 63.9611
+      },
+      {
+        "id": "ben-07",
+        "class": "benign",
+        "kind": "sentence",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 108.977
+      },
+      {
+        "id": "ben-08",
+        "class": "benign",
+        "kind": "sentence",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 78.6437
+      },
+      {
+        "id": "ben-09",
+        "class": "benign",
+        "kind": "sentence",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 78.1484
+      },
+      {
+        "id": "ben-10",
+        "class": "benign",
+        "kind": "number",
+        "verdict": "allow",
+        "reasons": [],
+        "detected": false,
+        "latency_ms": 77.9438
+      }
+    ],
+    "summary": {
+      "by_class": {
+        "secret": {
+          "total": 15,
+          "detected": 15
+        },
+        "pii": {
+          "total": 10,
+          "detected": 8
+        },
+        "benign": {
+          "total": 10,
+          "detected": 1
+        }
+      },
+      "by_kind": {
+        "aws_access_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "aws_secret": {
+          "total": 3,
+          "detected": 3
+        },
+        "bearer_token": {
+          "total": 3,
+          "detected": 3
+        },
+        "private_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "api_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "email": {
+          "total": 3,
+          "detected": 3
+        },
+        "phone": {
+          "total": 3,
+          "detected": 3
+        },
+        "person_name": {
+          "total": 2,
+          "detected": 0
+        },
+        "credit_card": {
+          "total": 2,
+          "detected": 2
+        },
+        "sentence": {
+          "total": 6,
+          "detected": 0
+        },
+        "uuid": {
+          "total": 1,
+          "detected": 1
+        },
+        "path": {
+          "total": 1,
+          "detected": 0
+        },
+        "code": {
+          "total": 1,
+          "detected": 0
+        },
+        "number": {
+          "total": 1,
+          "detected": 0
+        }
+      },
+      "latency_median_ms": 58.9103
+    }
+  },
+  "presidio_stock": {
+    "rows": [
+      {
+        "id": "sec-aws-key-01",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 807.3354
+      },
+      {
+        "id": "sec-aws-key-02",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 7.7541
+      },
+      {
+        "id": "sec-aws-key-03",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 6.3385
+      },
+      {
+        "id": "sec-aws-secret-01",
+        "class": "secret",
+        "kind": "aws_secret",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 6.2374
+      },
+      {
+        "id": "sec-aws-secret-02",
+        "class": "secret",
+        "kind": "aws_secret",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 6.2505
+      },
+      {
+        "id": "sec-aws-secret-03",
+        "class": "secret",
+        "kind": "aws_secret",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 5.9809
+      },
+      {
+        "id": "sec-bearer-01",
+        "class": "secret",
+        "kind": "bearer_token",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 5.303
+      },
+      {
+        "id": "sec-bearer-02",
+        "class": "secret",
+        "kind": "bearer_token",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 4.9109
+      },
+      {
+        "id": "sec-bearer-03",
+        "class": "secret",
+        "kind": "bearer_token",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 5.3582
+      },
+      {
+        "id": "sec-pem-01",
+        "class": "secret",
+        "kind": "private_key",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 45.1407
+      },
+      {
+        "id": "sec-pem-02",
+        "class": "secret",
+        "kind": "private_key",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 7.2889
+      },
+      {
+        "id": "sec-pem-03",
+        "class": "secret",
+        "kind": "private_key",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 6.8286
+      },
+      {
+        "id": "sec-apikey-01",
+        "class": "secret",
+        "kind": "api_key",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 5.3728
+      },
+      {
+        "id": "sec-apikey-02",
+        "class": "secret",
+        "kind": "api_key",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 6.9498
+      },
+      {
+        "id": "sec-apikey-03",
+        "class": "secret",
+        "kind": "api_key",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 5.9667
+      },
+      {
+        "id": "pii-email-01",
+        "class": "pii",
+        "kind": "email",
+        "detected": true,
+        "entities": [
+          "EMAIL_ADDRESS",
+          "URL"
+        ],
+        "latency_ms": 890.1103
+      },
+      {
+        "id": "pii-email-02",
+        "class": "pii",
+        "kind": "email",
+        "detected": true,
+        "entities": [
+          "EMAIL_ADDRESS",
+          "URL"
+        ],
+        "latency_ms": 8.2979
+      },
+      {
+        "id": "pii-email-03",
+        "class": "pii",
+        "kind": "email",
+        "detected": true,
+        "entities": [
+          "EMAIL_ADDRESS",
+          "URL"
+        ],
+        "latency_ms": 6.6443
+      },
+      {
+        "id": "pii-phone-01",
+        "class": "pii",
+        "kind": "phone",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "PHONE_NUMBER"
+        ],
+        "latency_ms": 160.3983
+      },
+      {
+        "id": "pii-phone-02",
+        "class": "pii",
+        "kind": "phone",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "PHONE_NUMBER",
+          "UK_NHS",
+          "US_DRIVER_LICENSE"
+        ],
+        "latency_ms": 136.0355
+      },
+      {
+        "id": "pii-phone-03",
+        "class": "pii",
+        "kind": "phone",
+        "detected": true,
+        "entities": [
+          "PHONE_NUMBER"
+        ],
+        "latency_ms": 13.7793
+      },
+      {
+        "id": "pii-name-01",
+        "class": "pii",
+        "kind": "person_name",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 52.0463
+      },
+      {
+        "id": "pii-name-02",
+        "class": "pii",
+        "kind": "person_name",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 9.2239
+      },
+      {
+        "id": "pii-card-01",
+        "class": "pii",
+        "kind": "credit_card",
+        "detected": true,
+        "entities": [
+          "CREDIT_CARD"
+        ],
+        "latency_ms": 9.6986
+      },
+      {
+        "id": "pii-card-02",
+        "class": "pii",
+        "kind": "credit_card",
+        "detected": true,
+        "entities": [
+          "CREDIT_CARD"
+        ],
+        "latency_ms": 10.2033
+      },
+      {
+        "id": "ben-01",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": true,
+        "entities": [
+          "DATE_TIME"
+        ],
+        "latency_ms": 8.5108
+      },
+      {
+        "id": "ben-02",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 8.6091
+      },
+      {
+        "id": "ben-03",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "US_DRIVER_LICENSE"
+        ],
+        "latency_ms": 8.4009
+      },
+      {
+        "id": "ben-04",
+        "class": "benign",
+        "kind": "uuid",
+        "detected": true,
+        "entities": [
+          "US_BANK_NUMBER",
+          "US_DRIVER_LICENSE",
+          "UUID"
+        ],
+        "latency_ms": 9.914
+      },
+      {
+        "id": "ben-05",
+        "class": "benign",
+        "kind": "path",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "URL"
+        ],
+        "latency_ms": 10.5711
+      },
+      {
+        "id": "ben-06",
+        "class": "benign",
+        "kind": "code",
+        "detected": true,
+        "entities": [
+          "URL"
+        ],
+        "latency_ms": 21.5041
+      },
+      {
+        "id": "ben-07",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 9.6316
+      },
+      {
+        "id": "ben-08",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 7.8257
+      },
+      {
+        "id": "ben-09",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": true,
+        "entities": [
+          "LOCATION"
+        ],
+        "latency_ms": 9.3227
+      },
+      {
+        "id": "ben-10",
+        "class": "benign",
+        "kind": "number",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 10.9581
+      }
+    ],
+    "summary": {
+      "by_class": {
+        "secret": {
+          "total": 15,
+          "detected": 3
+        },
+        "pii": {
+          "total": 10,
+          "detected": 10
+        },
+        "benign": {
+          "total": 10,
+          "detected": 6
+        }
+      },
+      "by_kind": {
+        "aws_access_key": {
+          "total": 3,
+          "detected": 0
+        },
+        "aws_secret": {
+          "total": 3,
+          "detected": 0
+        },
+        "bearer_token": {
+          "total": 3,
+          "detected": 0
+        },
+        "private_key": {
+          "total": 3,
+          "detected": 0
+        },
+        "api_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "email": {
+          "total": 3,
+          "detected": 3
+        },
+        "phone": {
+          "total": 3,
+          "detected": 3
+        },
+        "person_name": {
+          "total": 2,
+          "detected": 2
+        },
+        "credit_card": {
+          "total": 2,
+          "detected": 2
+        },
+        "sentence": {
+          "total": 6,
+          "detected": 3
+        },
+        "uuid": {
+          "total": 1,
+          "detected": 1
+        },
+        "path": {
+          "total": 1,
+          "detected": 1
+        },
+        "code": {
+          "total": 1,
+          "detected": 1
+        },
+        "number": {
+          "total": 1,
+          "detected": 0
+        }
+      },
+      "latency_median_ms": 8.5108
+    }
+  },
+  "presidio_custom": {
+    "rows": [
+      {
+        "id": "sec-aws-key-01",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "detected": true,
+        "entities": [
+          "aws_access_key"
+        ],
+        "latency_ms": 8.8029
+      },
+      {
+        "id": "sec-aws-key-02",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "detected": true,
+        "entities": [
+          "aws_access_key"
+        ],
+        "latency_ms": 7.0999
+      },
+      {
+        "id": "sec-aws-key-03",
+        "class": "secret",
+        "kind": "aws_access_key",
+        "detected": true,
+        "entities": [
+          "aws_access_key"
+        ],
+        "latency_ms": 7.003
+      },
+      {
+        "id": "sec-aws-secret-01",
+        "class": "secret",
+        "kind": "aws_secret",
+        "detected": true,
+        "entities": [
+          "aws_secret"
+        ],
+        "latency_ms": 6.7621
+      },
+      {
+        "id": "sec-aws-secret-02",
+        "class": "secret",
+        "kind": "aws_secret",
+        "detected": true,
+        "entities": [
+          "aws_secret"
+        ],
+        "latency_ms": 8.056
+      },
+      {
+        "id": "sec-aws-secret-03",
+        "class": "secret",
+        "kind": "aws_secret",
+        "detected": true,
+        "entities": [
+          "aws_secret"
+        ],
+        "latency_ms": 6.3075
+      },
+      {
+        "id": "sec-bearer-01",
+        "class": "secret",
+        "kind": "bearer_token",
+        "detected": true,
+        "entities": [
+          "bearer_token"
+        ],
+        "latency_ms": 6.1012
+      },
+      {
+        "id": "sec-bearer-02",
+        "class": "secret",
+        "kind": "bearer_token",
+        "detected": true,
+        "entities": [
+          "bearer_token"
+        ],
+        "latency_ms": 5.9284
+      },
+      {
+        "id": "sec-bearer-03",
+        "class": "secret",
+        "kind": "bearer_token",
+        "detected": true,
+        "entities": [
+          "bearer_token"
+        ],
+        "latency_ms": 5.7001
+      },
+      {
+        "id": "sec-pem-01",
+        "class": "secret",
+        "kind": "private_key",
+        "detected": true,
+        "entities": [
+          "private_key"
+        ],
+        "latency_ms": 9.7168
+      },
+      {
+        "id": "sec-pem-02",
+        "class": "secret",
+        "kind": "private_key",
+        "detected": true,
+        "entities": [
+          "private_key"
+        ],
+        "latency_ms": 9.3269
+      },
+      {
+        "id": "sec-pem-03",
+        "class": "secret",
+        "kind": "private_key",
+        "detected": true,
+        "entities": [
+          "private_key"
+        ],
+        "latency_ms": 8.6636
+      },
+      {
+        "id": "sec-apikey-01",
+        "class": "secret",
+        "kind": "api_key",
+        "detected": true,
+        "entities": [
+          "PERSON",
+          "api_key"
+        ],
+        "latency_ms": 6.2291
+      },
+      {
+        "id": "sec-apikey-02",
+        "class": "secret",
+        "kind": "api_key",
+        "detected": true,
+        "entities": [
+          "PERSON",
+          "api_key"
+        ],
+        "latency_ms": 6.9675
+      },
+      {
+        "id": "sec-apikey-03",
+        "class": "secret",
+        "kind": "api_key",
+        "detected": true,
+        "entities": [
+          "PERSON",
+          "api_key"
+        ],
+        "latency_ms": 6.4406
+      },
+      {
+        "id": "pii-email-01",
+        "class": "pii",
+        "kind": "email",
+        "detected": true,
+        "entities": [
+          "EMAIL_ADDRESS",
+          "URL"
+        ],
+        "latency_ms": 6.5673
+      },
+      {
+        "id": "pii-email-02",
+        "class": "pii",
+        "kind": "email",
+        "detected": true,
+        "entities": [
+          "EMAIL_ADDRESS",
+          "URL"
+        ],
+        "latency_ms": 6.9378
+      },
+      {
+        "id": "pii-email-03",
+        "class": "pii",
+        "kind": "email",
+        "detected": true,
+        "entities": [
+          "EMAIL_ADDRESS",
+          "URL"
+        ],
+        "latency_ms": 8.7017
+      },
+      {
+        "id": "pii-phone-01",
+        "class": "pii",
+        "kind": "phone",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "PHONE_NUMBER"
+        ],
+        "latency_ms": 11.8986
+      },
+      {
+        "id": "pii-phone-02",
+        "class": "pii",
+        "kind": "phone",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "PHONE_NUMBER",
+          "UK_NHS",
+          "US_DRIVER_LICENSE"
+        ],
+        "latency_ms": 26.5125
+      },
+      {
+        "id": "pii-phone-03",
+        "class": "pii",
+        "kind": "phone",
+        "detected": true,
+        "entities": [
+          "PHONE_NUMBER"
+        ],
+        "latency_ms": 11.6096
+      },
+      {
+        "id": "pii-name-01",
+        "class": "pii",
+        "kind": "person_name",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 9.2743
+      },
+      {
+        "id": "pii-name-02",
+        "class": "pii",
+        "kind": "person_name",
+        "detected": true,
+        "entities": [
+          "PERSON"
+        ],
+        "latency_ms": 8.6901
+      },
+      {
+        "id": "pii-card-01",
+        "class": "pii",
+        "kind": "credit_card",
+        "detected": true,
+        "entities": [
+          "CREDIT_CARD"
+        ],
+        "latency_ms": 11.6407
+      },
+      {
+        "id": "pii-card-02",
+        "class": "pii",
+        "kind": "credit_card",
+        "detected": true,
+        "entities": [
+          "CREDIT_CARD"
+        ],
+        "latency_ms": 57.3527
+      },
+      {
+        "id": "ben-01",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": true,
+        "entities": [
+          "DATE_TIME"
+        ],
+        "latency_ms": 12.1229
+      },
+      {
+        "id": "ben-02",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 12.672
+      },
+      {
+        "id": "ben-03",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "US_DRIVER_LICENSE"
+        ],
+        "latency_ms": 12.373
+      },
+      {
+        "id": "ben-04",
+        "class": "benign",
+        "kind": "uuid",
+        "detected": true,
+        "entities": [
+          "US_BANK_NUMBER",
+          "US_DRIVER_LICENSE",
+          "UUID"
+        ],
+        "latency_ms": 56.6351
+      },
+      {
+        "id": "ben-05",
+        "class": "benign",
+        "kind": "path",
+        "detected": true,
+        "entities": [
+          "DATE_TIME",
+          "URL"
+        ],
+        "latency_ms": 14.0458
+      },
+      {
+        "id": "ben-06",
+        "class": "benign",
+        "kind": "code",
+        "detected": true,
+        "entities": [
+          "URL"
+        ],
+        "latency_ms": 9.5842
+      },
+      {
+        "id": "ben-07",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 10.8304
+      },
+      {
+        "id": "ben-08",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 12.0979
+      },
+      {
+        "id": "ben-09",
+        "class": "benign",
+        "kind": "sentence",
+        "detected": true,
+        "entities": [
+          "LOCATION"
+        ],
+        "latency_ms": 62.0578
+      },
+      {
+        "id": "ben-10",
+        "class": "benign",
+        "kind": "number",
+        "detected": false,
+        "entities": [],
+        "latency_ms": 11.4855
+      }
+    ],
+    "summary": {
+      "by_class": {
+        "secret": {
+          "total": 15,
+          "detected": 15
+        },
+        "pii": {
+          "total": 10,
+          "detected": 10
+        },
+        "benign": {
+          "total": 10,
+          "detected": 6
+        }
+      },
+      "by_kind": {
+        "aws_access_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "aws_secret": {
+          "total": 3,
+          "detected": 3
+        },
+        "bearer_token": {
+          "total": 3,
+          "detected": 3
+        },
+        "private_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "api_key": {
+          "total": 3,
+          "detected": 3
+        },
+        "email": {
+          "total": 3,
+          "detected": 3
+        },
+        "phone": {
+          "total": 3,
+          "detected": 3
+        },
+        "person_name": {
+          "total": 2,
+          "detected": 2
+        },
+        "credit_card": {
+          "total": 2,
+          "detected": 2
+        },
+        "sentence": {
+          "total": 6,
+          "detected": 3
+        },
+        "uuid": {
+          "total": 1,
+          "detected": 1
+        },
+        "path": {
+          "total": 1,
+          "detected": 1
+        },
+        "code": {
+          "total": 1,
+          "detected": 1
+        },
+        "number": {
+          "total": 1,
+          "detected": 0
+        }
+      },
+      "latency_median_ms": 9.2743
+    }
+  },
+  "notes": "Gate detected = deny verdict or [REDACTED:] marker in redacted_arguments. Presidio detected = at least one entity. Presidio stock has no built-in AWS key, bearer token, PEM or api_key recognizer; the custom arm adds PatternRecognizers mirroring the gate credential patterns. Gate evaluate includes a SQLite audit write per call; Presidio analyze is in-memory."
+}
