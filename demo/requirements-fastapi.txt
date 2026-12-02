@@ -1,0 +1,10 @@
+# FastAPI demo requirements (demo only, not a core dependency)
+#
+# FastAPI is the standard Python API framework. It is used here only to
+# serve the local demo in demo/fastapi_app.py over HTTP on 127.0.0.1.
+# The core package (agentgate) still depends only on PyYAML and
+# jsonschema; requirements.txt is unchanged.
+-r ../requirements.txt
+fastapi==0.165.0
+httpx==0.29.0
+uvicorn==0.55.0
