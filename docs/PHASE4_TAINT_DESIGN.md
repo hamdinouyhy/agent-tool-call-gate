@@ -316,6 +316,29 @@ observation that produced shingles but no fragments (short text below
 the floor with >= 4 content words) is pruned once the fragment window
 moves past its timestamp.
 
+### A4. Correction capacity limit (Gemini independent review, 2 Dec 2026)
+
+Gemini reviewed the diff (model gemini-3.5-flash-lite; the 2.5-flash name
+is retired). Most findings were non-issues on re-check: the removed-list
+matches the deleted set exactly under `BEGIN IMMEDIATE`; `correct_observation`
+reuses `observe()`'s identical `_safe_name` pattern with bound SQL
+parameters; `correct_taint` performs no `_evict`, so the rowid concern does
+not apply; the short-secret and shingle-only limits were already recorded
+in A1/A2 (and a shingle-only observation is in fact impossible at floor 8:
+four content words need at least 11 characters, so the sentence-piece
+always yields a fragment too). One real gap was pinned with tests: a
+correction on a nearly full agent truncates the corrected call's own
+fingerprints to the remaining capacity (`2000 - remaining` per family)
+instead of evicting another call's taint. That is deliberate — a
+correction must never evict another call's taint — and the audit entry
+records exactly the truncated `added_*` lists, but the truncation itself
+was unpinned. `tests/test_phase4_taint.py` now pins it
+(`test_correction_at_capacity_truncates_without_evicting_other_calls`),
+including that the corrected text's shingles, which were not capacity
+exhausted, still deny its early lines, and that the `MIN(ts) IS NULL`
+prune path keeps a shingle-only store intact
+(`test_prune_with_no_fragments_keeps_shingles`).
+
 ### A3. Floor 8 moves one legacy probe, not its expectation
 
 `test_observation_size_cap_and_short_fragment_limit` probes the floor

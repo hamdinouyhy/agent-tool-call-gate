@@ -434,3 +434,71 @@ def test_shingle_retention_follows_fragment_eviction(tmp_path):
     old = "Confidential batch 00 item 000 has private content"
     assert write(gate, old).verdict == "allow"
     gate.close()
+
+
+def test_correction_at_capacity_truncates_without_evicting_other_calls(tmp_path):
+    # Review finding: correct_taint caps new rows at 2000 - remaining, so a
+    # correction on a nearly full agent truncates the corrected call's own
+    # fingerprints instead of evicting another call's taint. Pin it.
+    import json as _json
+
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    for batch in range(10):
+        lines = "\n".join(
+            f"Confidential batch {batch:02} item {i:03} has private content"
+            for i in range(200)
+        )
+        observe(gate, text=lines)
+    single = gate.evaluate(
+        tool="read_file",
+        arguments={"path": "/home/agent/private/source.txt"},
+        agent_id="alice",
+    )
+    gate.observe(single.call_id, "alpha beta gamma delta epsilon zeta eta theta")
+    assert len(gate.audit.taint_rows()) == 2000
+    corrected = "\n".join(
+        f"Corrected batch item {i:03} has fresh content" for i in range(200)
+    )
+    gate.correct_observation(
+        single.call_id, corrected, actor="reviewer", reason="near capacity"
+    )
+    entry = [e for e in gate.audit.read() if e["entry_type"] == "correction"][-1]
+    details = _json.loads(entry["arguments_redacted"])
+    assert len(details["added_fragments"]) == 1
+    assert details["added_fragments"] == [
+        digest("corrected batch item 000 has fresh content")
+    ]
+    assert len(details["added_shingles"]) == 200
+    assert len(gate.audit.taint_rows()) == 2000
+    assert write(gate, "Corrected batch item 000 has fresh content").verdict == "deny"
+    # Line 001 has no stored fragment, but its three shingles were stored
+    # (shingle capacity was not exhausted), so it still denies via shingles.
+    assert write(gate, "Corrected batch item 001 has fresh content").verdict == "deny"
+    # Line 100 has neither a stored fragment nor stored shingles: the
+    # per-observation shingle cap stopped at line 67.
+    assert write(gate, "Corrected batch item 100 has fresh content").verdict == "allow"
+    assert (
+        write(gate, "Confidential batch 01 item 000 has private content").verdict
+        == "deny"
+    )
+    gate.close()
+
+
+def test_prune_with_no_fragments_keeps_shingles(tmp_path):
+    # Review finding: _prune_shingles with MIN(ts) NULL must not delete or
+    # error. A shingle-only store (no fragments at all) keeps its rows.
+    import time as _time
+
+    from agentgate.audit import AuditLog
+
+    log = AuditLog(tmp_path / "audit.db")
+    log.replace_taint(
+        "alice",
+        "call-1",
+        "read_file:/home/agent/private/x",
+        [],
+        _time.time(),
+        ["a" * 64],
+    )
+    assert len(log.shingle_rows()) == 1
+    log.close()
