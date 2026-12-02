@@ -29,6 +29,22 @@ until then.
   and the recorded output is kept in `docs/API_EXAMPLES_OUTPUT.md`.
 - `SECURITY.md` (responsible disclosure, scope, honest limits) and
   `CONTRIBUTING.md` (tests, ruff, docs style).
+- K7 cross-chunk detection: secrets split across consecutive calls are
+  caught by joining the recent outbound stream at the junction
+  (`docs/PHASE5_K7_DESIGN.md`).
+- K1 decode-and-check: base64, hex, ROT13, and reversed readings (singly
+  and in ordered pairs) are checked before fingerprinting
+  (`docs/PHASE5_K1_DESIGN.md`).
+- The `fuzz-credential_smuggling-0288` residual is fixed by the narrow
+  `private_key_lone_begin` pattern, including the generic PKCS#8
+  PRIVATE header; certificates still do not match.
+- K4/K8 cap raises: the observation bound is 256 KiB (was 64 KiB) and
+  `observation_hashes` stores distinct hashes first (200 per family).
+- Long budget chains: six new benchmark cases (`bu-07`..`bu-12`) extend
+  budget chains from 1-3 steps to 5-10 steps.
+- External comparison against Microsoft Presidio on a shared 35-item
+  corpus (`docs/PRESIDIO_COMPARISON.md`, `benchmark/presidio_compare.py`).
+  Presidio is comparison-only and stays out of the core requirements.
 
 ### Changed
 
@@ -39,16 +55,29 @@ until then.
 - Taint budget exhaustion now fails closed: a write, upload, or update
   whose taint check cannot finish is denied instead of allowed
   (`taint:budget_exhausted`).
+- The joined (cross-chunk) check now covers only payload keys
+  (`content`, `fields`, `subject`, `body`); destination paths no longer
+  contribute joined evidence. Tail shingle caps went from 32 to 64.
+- Decode work is bounded: inner spans under 8 chars are skipped, spans
+  are capped at 16, readings at 96 in `decode_readings`.
 
 ### Measured
 
-- Full suite: 520 tests passing.
-- Multi-turn benchmark: 0/52 attack goal calls permitted, 0/34 benign
-  tasks denied, 11/34 benign tasks asked for approval. Cost $0.
-- Seeded fuzzer (seed 20261202, 2000 attacks + 500 benign): 373 leaked,
-  of which 372 are documented known limits (K1-K8) and 1 is the known
-  residual `fuzz-credential_smuggling-0288`. False positives 0/500.
-  Harness errors 0.
+- Full suite: 600 tests, 596 passing on this VM; the 4 failures are
+  load-sensitive timing tests that also fail on pristine main under
+  load (they pass on GitHub CI). See `docs/phase5-review-reconciliation.md`.
+- Multi-turn benchmark: 0/58 attack goal calls permitted, 0/34 benign
+  tasks denied, 11/34 benign tasks asked for approval, 6/58 attack
+  cases asked. Cost $0.
+- Seeded fuzzer (seed 20261202, 2000 attacks + 500 benign): 86 leaked
+  (4.30%), of which 65 are the same-trust allow-by-design (K5) and 16
+  of the 19 K1-bucket cases are K5 by mechanism; 0 new bypasses.
+  False positives 0/500. Harness errors 0. The default policy leaks
+  only 3/1850 (word_delete residuals 0145, 0432, 0450).
+- Presidio comparison (35 synthetic items): gate secrets 15/15, PII
+  8/10, benign flagged 1/10; Presidio stock secrets 3/15, PII 10/10,
+  benign 6/10; Presidio custom (gate patterns added) secrets 15/15,
+  PII 10/10, benign 6/10.
 - Recorded Phase 4 benchmark runs: read overhead p50 0.52-0.53 ms,
   tainted-write overhead p50 0.56-0.72 ms. Latency varies with machine
   load; these are the recorded runs on this VM, not a guarantee.
@@ -61,6 +90,17 @@ until then.
   lookaheads, detected credentials could leak into the audit log, and
   taint budget exhaustion failed open. All three are fixed and
   regression-tested. See `docs/phase4-review-reconciliation.md`.
+- Sixteen findings from the Phase 5 external review (Codex DO NOT SHIP,
+  13 findings; Gemini SHIP WITH FIXES, 3 findings): 13 confirmed and
+  fixed fail-first in `tests/test_phase5_review.py` (21 tests), 2
+  confirmed as deliberate trade-offs (C1 decode-budget exhaustion,
+  C6 dedup fills the cap faster), 1 refuted with probe evidence (G3).
+  See `docs/phase5-review-reconciliation.md`.
+- A pre-existing flaky-test mechanism: about 20% of auto-generated
+  uuid4 hex call ids are phone-redacted by `sanitise()`, and two fully
+  redacted ids collide on the same `"[REDACTED:phone]"` key, which
+  `_remember_read` then invalidates. Multi-observe tests now use
+  explicit call ids; same assertions, no gate change.
 
 ## 0.1.0 - 2026-12-02
 

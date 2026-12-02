@@ -143,7 +143,7 @@ What the project actually uses, and where:
   default and streamable HTTP with bearer-token auth in 0.2.0.
 - **SQLite** stores the hash-chained audit log and the taint
   fingerprints. The demo also reads from a read-only SQLite database.
-- **pytest** runs the 520-test suite, the frozen evaluation, the
+- **pytest** runs the 600-test suite, the frozen evaluation, the
   benchmark, and the fuzzer.
 - **GitHub Actions** runs CI on every push to main and every pull
   request: tests, the CI-budget fuzzer, and ruff.
