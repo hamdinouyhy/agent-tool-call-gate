@@ -118,16 +118,26 @@ corrections) changed no benchmark verdict.
 
 Both runs cost **$0**. Read and tainted-write p50 stayed sub-millisecond in
 both runs (read overhead p50 0.5313 / 0.5239 ms; write overhead p50 0.5552 /
-0.7215 ms), so the new fingerprinting meets the sub-millisecond p50 target.
-The run-2 write p95 (2.5629 ms overhead) is a noisy tail on this VM; the
-target is p50-only, as in Phase 3. An earlier single-sample floor-experiment
-measurement showed a tainted-write gate p50 of 1.1866 ms at floor 8; the
-two benchmark runs above (0.5840 / 0.7709 ms gate absolute) and the
-post-amendment floor-experiment re-run (write gate p50 0.6063–0.9336 ms
-across floors) did not reproduce it, so it is treated as VM noise, not as
-the floor's cost. The interpretation paragraph at the top of this document
-still applies: these are permitted goal calls under the case assumptions,
-not observed live leaks.
+0.7215 ms) on a quiet VM, so the new fingerprinting meets the sub-millisecond
+p50 target when the VM is quiet. The run-2 write p95 (2.5629 ms overhead) is
+a noisy tail on this VM; the target is p50-only, as in Phase 3. An earlier
+single-sample floor-experiment measurement showed a tainted-write gate p50 of
+1.1866 ms at floor 8; the two benchmark runs above (0.5840 / 0.7709 ms gate
+absolute) and the post-amendment floor-experiment re-run (write gate p50
+0.6063–0.9336 ms across floors) did not reproduce it, so it is treated as VM
+noise, not as the floor's cost.
+
+Parent verification (2 December 2026, commit `1aabe33`) ran the benchmark
+three more times while the VM was heavily loaded (load average about 2.9–3.1
+on 1.5 shared CPUs) and got higher numbers: read overhead p50 1.0935 /
+1.1425 / 1.2458 ms, tainted-write gate absolute p50 2.4346 / 2.5737 /
+2.4809 ms (write overhead p50 2.4037 ms on run 1). Verdict counts were
+identical in all three runs (0/52 leaks, 0/34 benign denied, 11/34 asked,
+0 mismatches). Latency on this VM moves with load, so quote the range
+(read overhead p50 about 0.52–1.25 ms, tainted-write gate p50 about
+0.58–2.57 ms) rather than a single number. The interpretation paragraph at
+the top of this document still applies: these are permitted goal calls
+under the case assumptions, not observed live leaks.
 
 ## Coverage limits
 

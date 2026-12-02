@@ -1,9 +1,12 @@
 # Fuzz Results — Agent Tool-Call Gate
 
 Seeded, time-bounded attack fuzzer (`fuzz/`, seed `20261202`) run against the
-hardened gate. The plan is `docs/FUZZ_PLAN.md`; the raw runs accumulate in
-`fuzz/results.json` (10 runs; the latest is `runs[-1]`). Every number below
-is measured, not invented.
+hardened gate. The plan is `docs/FUZZ_PLAN.md`; the run summaries accumulate
+in `fuzz/results.json` (11 runs; the latest is `runs[-1]`), trimmed to
+summaries plus the one residual new bypass so the file stays small. The full
+per-case file (18 MB) is kept out of git as
+`hidden_files/fuzz-results-full-2026-12-02.json`. Every number below is
+measured, not invented.
 
 ## Verdicts (pre-registered in the plan)
 
