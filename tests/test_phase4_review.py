@@ -151,7 +151,10 @@ def test_shingle_match_survives_junk_fragments(tmp_path):
         "The confidential launch briefing holds the secret project schedule "
         "for the merger review today."
     )
-    junk = "Junk filler words here. " * 160  # 4000 chars, ~31 fragments/variant
+    junk = "Junk filler words here. " * 48  # 1200 chars, ~310 hashes total:
+    # large enough that a sequential scan would starve the shingle phase,
+    # small enough to stay inside the shared 500-hash budget, so the
+    # shingle match is what denies (not budget exhaustion).
     result = gate.evaluate(
         call_id="w1",
         tool="update_row",
@@ -169,18 +172,20 @@ def test_shingle_match_survives_junk_fragments(tmp_path):
 
 def test_exhaustion_on_send_email_asks_not_denies(tmp_path):
     # Taint never escalates an email ask to a deny; exhaustion is the
-    # same: the human decides, with the reason recorded.
+    # same: the human decides, with the reason recorded. (The junk is
+    # short phrases in one body: a single string over 8192 chars is
+    # input_invalid before the gate ever runs.)
     gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
     secret = "Confidential merger review estimates revised purchase terms today."
     read_observe(gate, "r1", secret)
-    junk = {str(i): f"ordinary filler {i}" for i in range(500)}
+    junk = " ".join(f"filler {i}" for i in range(500))
     result = gate.evaluate(
         call_id="e1",
         tool="send_email",
         arguments={
             "to": "ops@example.test",
             "subject": "notes",
-            "body": " ".join(junk.values()) + " " + secret,
+            "body": junk + " " + secret,
         },
         agent_id="probe",
     )

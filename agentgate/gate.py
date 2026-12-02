@@ -466,6 +466,7 @@ class Gate:
         cost = rule.cost if rule else 0
         flow_agent = agent_key(call.agent_id, safe_agent) if valid else ""
         tainted_keys: list[str] = []
+        taint_exhausted = False
         taint_checked = False
         extra_reason = None
         if not valid:
@@ -554,7 +555,9 @@ class Gate:
                         "update_row",
                         "send_email",
                     }:
-                        tainted_keys = self._taint.matches(flow_agent, checked)
+                        tainted_keys, taint_exhausted = self._taint.matches(
+                            flow_agent, checked
+                        )
                         taint_checked = True
                     broad = (
                         call.tool == "upload_file"
@@ -580,6 +583,17 @@ class Gate:
                     elif tainted_keys and call.tool == "send_email":
                         verdict, reason = "ask", "ask_rule:send_email"
                         extra_reason = taint_reason
+                    elif taint_exhausted and not tainted_keys:
+                        # The taint check ran out of hashes with leaves
+                        # unchecked: "no match found" is not "clean".
+                        # Fail closed. Taint never escalates an email ask
+                        # to a deny, so an email asks with the reason
+                        # recorded for the human.
+                        if call.tool == "send_email":
+                            verdict, reason = "ask", "ask_rule:send_email"
+                            extra_reason = "taint:budget_exhausted"
+                        else:
+                            verdict, reason = "deny", "taint:budget_exhausted"
                     elif rule.action == "ask" and not (
                         rule.allow_nested_clean
                         and risk < self.policy.ask_threshold
@@ -600,8 +614,16 @@ class Gate:
             and not taint_checked
             and call.tool in {"write_file", "upload_file", "update_row", "send_email"}
         ):
-            tainted_keys = self._taint.matches(flow_agent, checked)
-        if tainted_keys:
+            tainted_keys, taint_exhausted = self._taint.matches(
+                flow_agent, checked
+            )
+        if taint_exhausted:
+            # The check is incomplete: unchecked leaves could hold taint,
+            # so no top-level value is proven clean. Mask them all.
+            masked = {
+                key: "[REDACTED:tainted_content]" for key in call.arguments
+            }
+        elif tainted_keys:
             masked = dict(call.arguments)
             for key in tainted_keys:
                 masked[key] = "[REDACTED:tainted_content]"

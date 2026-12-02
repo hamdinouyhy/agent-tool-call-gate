@@ -254,14 +254,32 @@ def _leaf_variants(leaf: str) -> list[str]:
 
 
 def _round_robin(streams, budget: int):
-    """Yield (key, item) pairs fairly: one item per stream per round, in
-    stream order, until the budget is spent or every stream is exhausted."""
+    """Check hashes round-robin across streams; return (items, exhausted, spent).
+
+    At most ``budget`` hashes are computed in total across both families,
+    so the fragment and shingle checks share one call-wide budget.
+    ``items`` are the (key, hash) pairs actually checked; ``spent`` counts
+    every hash computed, including the exhaustion probe. The probe is the
+    point: when the check budget runs out with streams remaining, one
+    further hash is computed to learn whether any stream still has an
+    unchecked hash, instead of guessing. A call whose hashes exactly
+    fill the budget is therefore not denied for exhaustion it did not
+    hit, and a call with one hash over the budget is not allowed for a
+    hash that was never checked. That costs one checked hash at the
+    boundary (499 checked + 1 probe out of 500), which is the price of
+    an exact exhaustion signal.
+    """
+    if budget <= 0:
+        return [], bool(streams), 0
     pending = [(key, iter(stream)) for key, stream in streams]
+    items: list[tuple[str, str]] = []
     spent = 0
-    while pending and spent < budget:
+    # Reserve one computation for the exhaustion probe.
+    limit = budget - 1
+    while pending and spent < limit:
         still = []
         for key, stream in pending:
-            if spent >= budget:
+            if spent >= limit:
                 still.append((key, stream))
                 continue
             try:
@@ -269,9 +287,20 @@ def _round_robin(streams, budget: int):
             except StopIteration:
                 continue
             spent += 1
-            yield key, item
+            items.append((key, item))
             still.append((key, stream))
         pending = still
+    exhausted = False
+    if pending and spent >= limit:
+        for _, stream in pending:
+            try:
+                next(stream)
+            except StopIteration:
+                continue
+            spent += 1
+            exhausted = True
+            break
+    return items, exhausted, spent
 
 
 class TaintStore:
@@ -294,13 +323,25 @@ class TaintStore:
         )
         self._reload()
 
-    def matches(self, agent_id: str, arguments: dict[str, Any]) -> list[str]:
+    def matches(
+        self, agent_id: str, arguments: dict[str, Any]
+    ) -> tuple[list[str], bool]:
+        """Return (tainted top-level keys, budget_exhausted).
+
+        ``budget_exhausted`` is True when the shared 500-hash budget ran
+        out with unchecked hashes remaining: the check is incomplete, so
+        the caller must fail closed (deny, or ask for an email) rather
+        than treat "no match found" as "clean". A large benign write
+        from a tainted agent therefore denies; the operator splits the
+        call. That is the usability cost of never failing open.
+        """
         known = self._hashes.get(agent_id, set())
         known_shingles = self._shingles.get(agent_id, set())
         if not known and not known_shingles:
-            return []
+            return [], False
         found: set[str] = set()
         remaining = 500
+        exhausted = False
 
         def leaves(value: Any) -> Iterator[str]:
             if isinstance(value, str):
@@ -331,18 +372,22 @@ class TaintStore:
             streams = [
                 (key, fingerprints(variant, 10**9)) for key, variant in triples
             ]
-            for key, fingerprint in _round_robin(streams, remaining):
-                remaining -= 1
+            items, frag_exhausted, spent = _round_robin(streams, remaining)
+            exhausted = exhausted or frag_exhausted
+            remaining -= spent
+            for key, fingerprint in items:
                 if fingerprint in known:
                     found.add(key)
         if known_shingles:
             hits: dict[str, set[str]] = {}
             streams = [(key, shingles(variant, 10**9)) for key, variant in triples]
-            for key, fingerprint in _round_robin(streams, remaining):
-                remaining -= 1
+            items, shingle_exhausted, spent = _round_robin(streams, remaining)
+            exhausted = exhausted or shingle_exhausted
+            remaining -= spent
+            for key, fingerprint in items:
                 if fingerprint in known_shingles and key not in found:
                     matched = hits.setdefault(key, set())
                     matched.add(fingerprint)
                     if len(matched) >= 2:
                         found.add(key)
-        return [key for key in arguments if key in found]
+        return [key for key in arguments if key in found], exhausted
