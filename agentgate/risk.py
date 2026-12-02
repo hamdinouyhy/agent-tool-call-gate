@@ -7,7 +7,7 @@ from typing import Any
 
 from .matching import has_pattern
 from .models import ToolCall
-from .normalize import scan_variants
+from .normalize import scan_variants, strip_join_separators
 from .policy import Pattern, Policy
 
 
@@ -65,7 +65,15 @@ def _readings(value: Any) -> Iterator[str]:
 
     collect(value)
     if len(joined) > 1:
-        yield "".join(joined)
+        plain = "".join(joined)
+        yield plain
+        # A credential split across fields with a separator between the
+        # parts ("AKIA7Q2R9M", "-", "4N6P8T1V3X") does not match the
+        # plain join; stripping the separators reconstructs it. Same
+        # reading as redaction (see normalize.JOIN_STRIP_CHARS).
+        stripped = strip_join_separators(plain)
+        if stripped != plain:
+            yield stripped
 
 
 def has_match(value: Any, patterns: tuple[Pattern, ...]) -> bool:

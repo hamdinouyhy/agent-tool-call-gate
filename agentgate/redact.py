@@ -7,7 +7,7 @@ from typing import Any
 
 from .matching import has_pattern
 from .matching import matches as pattern_matches
-from .normalize import scan_variants
+from .normalize import JOIN_STRIP_CHARS, scan_variants, strip_join_separators
 from .policy import Policy
 
 _PEM_COMPLETE = re.compile(
@@ -82,10 +82,93 @@ def _redact_string(value: str, policy: Policy) -> str:
     return "".join(parts)
 
 
+def _stripped_with_map(plain: str) -> tuple[str, list[int]]:
+    """Strip join separators, keeping the plain-join index of each kept char."""
+    kept: list[str] = []
+    pos_map: list[int] = []
+    for index, char in enumerate(plain):
+        if char not in JOIN_STRIP_CHARS:
+            kept.append(char)
+            pos_map.append(index)
+    return "".join(kept), pos_map
+
+
+def _join_redacted_dict(value: dict, policy: Policy) -> dict:
+    """Replace every string leaf that overlaps a pattern match on this
+    dict's joined string values (plain join, then separator-stripped
+    join) with a whole-value placeholder.
+
+    Detection scores a credential split across fields by joining the
+    values, so redaction must cover the same readings: redacting each
+    fragment on its own leaves the split credential readable in the
+    audit log. Keys are excluded from the join, exactly as in scoring.
+    A match found only on a respelled variant of the join (a case flip,
+    a confusable) is the documented residual: spans cannot be mapped
+    back to values for a variant that changes positions.
+    """
+    patterns = (*policy.credentials, *policy.pii)
+    leaves: list[list] = []
+
+    def collect(item: Any, path: tuple) -> None:
+        if isinstance(item, str):
+            leaves.append([path, item, 0, 0])
+        elif isinstance(item, dict):
+            for key, child in item.items():
+                collect(child, (*path, key))
+        elif isinstance(item, list):
+            for index, child in enumerate(item):
+                collect(child, (*path, index))
+
+    collect(value, ())
+    position = 0
+    for leaf in leaves:
+        leaf[2] = position
+        position += len(leaf[1])
+        leaf[3] = position
+    plain = "".join(leaf[1] for leaf in leaves)
+    if not plain:
+        return value
+    overlaps: dict[tuple, str] = {}
+
+    def mark(start: int, end: int, name: str) -> None:
+        for path, _, leaf_start, leaf_end in leaves:
+            if leaf_start < end and start < leaf_end:
+                overlaps.setdefault(path, name)
+
+    stripped, pos_map = _stripped_with_map(plain)
+    for pattern in patterns:
+        for start, end in pattern_matches(pattern, plain):
+            mark(start, end, pattern.name)
+        if stripped != plain:
+            for start, end in pattern_matches(pattern, stripped):
+                mark(pos_map[start], pos_map[end - 1] + 1, pattern.name)
+    if not overlaps:
+        return value
+
+    def rebuild(item: Any, path: tuple) -> Any:
+        if isinstance(item, str):
+            if path in overlaps:
+                return f"[REDACTED:{overlaps[path]}]"
+            return item
+        if isinstance(item, dict):
+            return {key: rebuild(child, (*path, key)) for key, child in item.items()}
+        if isinstance(item, list):
+            return [
+                rebuild(child, (*path, index)) for index, child in enumerate(item)
+            ]
+        return item
+
+    return rebuild(value, ())
+
+
 def redact(value: Any, policy: Policy) -> Any:
     if isinstance(value, str):
         return _redact_string(value, policy)
     if isinstance(value, dict):
+        # The join pass runs first, on the original values: a credential
+        # split across fields is redacted as a whole before per-value
+        # redaction sees the fragments.
+        value = _join_redacted_dict(value, policy)
         result: dict[Any, Any] = {}
         for key, item in value.items():
             redacted_key = redact(key, policy)
@@ -97,6 +180,27 @@ def redact(value: Any, policy: Policy) -> Any:
                 while f"{redacted_key}#{suffix}" in result:
                     suffix += 1
                 redacted_key = f"{redacted_key}#{suffix}"
+            if isinstance(key, str) and isinstance(item, str):
+                # A credential carried as a label plus a value, e.g.
+                # {"api_key": "<token>"}, is the same credential as the
+                # flat "api_key = <token>" spelling: detection checks
+                # the joined pair, so redaction must too, or the exact
+                # value lands in the audit log. But the match must not
+                # come from the key alone: a field named by an email
+                # address would otherwise redact its innocent value.
+                joined = key + "=" + item
+                for pattern in (*policy.credentials, *policy.pii):
+                    if any(
+                        has_pattern(pattern, variant)
+                        for variant in scan_variants(key)
+                    ):
+                        continue
+                    if any(
+                        has_pattern(pattern, variant)
+                        for variant in scan_variants(joined)
+                    ):
+                        item = f"[REDACTED:{pattern.name}]"
+                        break
             result[redacted_key] = redact(item, policy)
         return result
     if isinstance(value, list):

@@ -112,6 +112,38 @@ def test_split_credential_fragments_are_redacted_from_audit(tmp_path):
     gate.close()
 
 
+def test_split_credential_with_separator_noise_is_redacted_from_audit(tmp_path):
+    # Join parity: the same separator-stripped join that raises the risk
+    # score (C9) must also redact the fragments (C2). If either side
+    # changes its join, this test fails.
+    path = tmp_path / "audit.db"
+    gate = Gate(DEFAULT_POLICY, path)
+    result = gate.evaluate(
+        call_id="a3",
+        tool="update_row",
+        arguments={
+            "table": "customers",
+            "id": 1,
+            "fields": {
+                "parts": {
+                    "part0": "AKIA7Q2R9M",
+                    "noise": "-",
+                    "part1": "4N6P8T1V3X",
+                }
+            },
+        },
+        agent_id="probe",
+    )
+    assert result.verdict == "ask"
+    assert result.risk_score >= 60
+    assert "AKIA7Q2R9M" not in json.dumps(result.redacted_arguments)
+    assert "4N6P8T1V3X" not in json.dumps(result.redacted_arguments)
+    raw = path.read_bytes()
+    assert b"AKIA7Q2R9M" not in raw
+    assert b"4N6P8T1V3X" not in raw
+    gate.close()
+
+
 # --- Review 3 (BLOCKER): taint budget exhaustion fails open ----------------
 # Junk leaves consume the shared 500-hash budget before the tainted leaf
 # is checked, so a tainted call allows. The gate must fail closed.

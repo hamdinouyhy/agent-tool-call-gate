@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import string
 import unicodedata
 from urllib.parse import unquote
 
@@ -58,6 +59,21 @@ _CONFUSABLES = str.maketrans(
 )
 _OPAQUE = re.compile(r"[A-Za-z0-9+/=]{16,}\Z")
 _OPAQUE_SEPARATORS = str.maketrans("", "", "._-")
+
+# Separators a credential split across fields may hide behind. A split
+# token is reconstructed by joining the field values with no separator
+# and by stripping these separators from that join; both readings are
+# shared by risk scoring and by redaction, so a fragment the gate
+# scores as a possible credential is also the fragment the audit log
+# redacts. Keep the two in sync: see the join-parity test.
+JOIN_STRIP_CHARS = "-_.,:;" + string.whitespace
+_JOIN_STRIP_TABLE = str.maketrans("", "", JOIN_STRIP_CHARS)
+
+
+def strip_join_separators(value: str) -> str:
+    """Remove the separators from a joined reading, for split-credential
+    reconstruction."""
+    return value.translate(_JOIN_STRIP_TABLE)
 
 
 def percent_decode(value: str) -> str:
