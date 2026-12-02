@@ -65,23 +65,57 @@ after the decode, as in `url_encode` + `rot13`).
 
 1. `normalize.scan_variants` (credential detection, risk scoring,
    redaction): the decode readings are additional variants. For each
-   decoded string the raw form, its confusable-folded form, and its
-   uppercased form are added, mirroring the existing variant
-   families. Because detection, scoring, and redaction all read
+   decoded string the raw form, its NFKC-normalized form, its
+   confusable-folded form, the folded normalized form, and the
+   uppercased forms are added, mirroring the existing variant
+   families. The normalized form matters: a hex-encoded fullwidth
+   token decodes to fullwidth characters, which only NFKC turns back
+   into ASCII. Because detection, scoring, and redaction all read
    `scan_variants`, a credential found only after decoding is
    denied, scored, AND redacted consistently (the C2 lesson: a
    decoded credential must not reach the audit log in encoded form).
-2. `taint._leaf_variants`: the decode readings are additional BASES,
-   so the existing compositions (despace, line-join, strip-punct,
-   percent-decode) apply to them. That composition is load-bearing:
-   `char_space` + `rot13` needs despace after ROT13; `whitespace`
-   + `reverse` needs the line-join after reversal.
-3. The K7 joined check (spanning evidence): the same whole-string
-   decode sequences are applied to the joined string. The tail must
-   decode under a sequence for that sequence to apply (otherwise the
-   sequence is skipped for the key: an undecodable tail cannot prove
-   a junction). Head parts that fail to decode contribute no segment
-   set for that sequence.
+2. `taint._decoded_variants` plus a separate decode phase in
+   `TaintStore.matches`: the decode readings are checked AFTER the
+   leaf phase and the K7 joined check, spending only the remaining
+   500-hash budget. Each reading also contributes its NFKC form and
+   the same compositions (despace, line-join, strip-punct) as a leaf
+   base. That composition is load-bearing: `char_space` + `rot13`
+   needs despace after ROT13; `whitespace` + `reverse` needs the
+   line-join after reversal; `hex` + fullwidth needs NFKC after the
+   hex decode.
+
+   Amendment A1 (measured, not speculative): the readings were first
+   implemented as additional bases inside `_leaf_variants`. That
+   broke two pinned tests. The large benign write
+   (test_phase5_k7, 1680 chars of repeated prose) denied: its
+   rot13/reverse readings added 160 fragments and 1822 shingles,
+   exhausting the budget. And the exact 498/499/500 boundary
+   (test_taint_check_hashes_at_most_500_fragments_per_call) flipped
+   from a real taint match to budget-exhausted at 498, because every
+   short public item gained five times the hashes. The separate
+   phase preserves both: the leaf phase's per-leaf hash count is
+   unchanged, so the boundary pin holds, and the decode phase is
+   opportunistic, it spends only the remaining budget and running
+   out does NOT mark the call exhausted (the call is still as safe
+   as the baseline leaf and joined checks). A match in the decode
+   phase taints the key exactly like a leaf-phase match.
+3. The K7 joined check (spanning evidence): the whole-string decode
+   sequences are applied to the joined string, and the spanning
+   computation runs on the decoded joined string with the tail and
+   head parts decoded under the same sequence. A sequence is tried
+   only when each of its steps succeeds (hex/base64 steps have their
+   strict shape and printable guards, so a sequence whose
+   intermediate result is not decodable is skipped cheaply, without
+   hashing). The tail must decode under a sequence for that sequence
+   to apply (otherwise the sequence is skipped for the key: an
+   undecodable tail cannot prove a junction). Head parts that fail
+   to decode contribute no segment set for that sequence. Sequences
+   are tried in order and the check stops at the first match for a
+   key; the whole extension shares the remaining 500-hash budget
+   with the leaf check, and running out marks the call exhausted
+   (fail-closed). In the common case only the rot13/reverse
+   sequences reach the hashing stage, because the hex/base64 guards
+   reject ordinary text before any hash is computed.
 
 ### What is NOT decoded
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import codecs
 import re
 import unicodedata
 from urllib.parse import unquote
@@ -290,7 +293,137 @@ def scan_variants(value: str) -> tuple[str, ...]:
     canonical = _canonical_reading(normalized)
     variants.append(canonical)
     variants.append(canonical.upper())
+    # Decode readings (K1): an encoded credential or secret is the same
+    # credential or secret. Each decoded string contributes its raw,
+    # normalized, folded, and uppercased forms, mirroring the existing
+    # families, so the credential patterns, risk scoring, and
+    # redaction all see the same decoded text. The normalized form
+    # matters: a hex-encoded fullwidth token decodes to fullwidth
+    # characters, which only NFKC turns back into ASCII.
+    for reading in decode_readings(value):
+        normalized_reading = normalize_text(reading)
+        variants.append(reading)
+        variants.append(normalized_reading)
+        variants.append(fold_confusables(reading))
+        variants.append(fold_confusables(normalized_reading))
+        variants.append(reading.upper())
+        variants.append(normalized_reading.upper())
     return tuple(dict.fromkeys(variants))
+
+
+# Decode readings (Phase 5 K1): a credential or secret carried
+# base64-, hex-, ROT13- or reverse-encoded is the same credential or
+# secret. All four decoders are deterministic; no network, no model.
+# A decoded result is accepted only when it decodes strictly (base64
+# with validate=True and correct padding, hex with even length) and
+# reads as printable text; otherwise it is dropped, not guessed.
+
+_HEX_CHARS = re.compile(r"[0-9a-fA-F]+")
+_BASE64_CHARS = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+
+def _is_printable_text(value: str) -> bool:
+    return bool(value) and all(
+        char.isprintable() or char in "\r\n\t" for char in value
+    )
+
+
+def _hex_decode(value: str) -> str | None:
+    text = value.strip()
+    if len(text) < 8 or len(text) % 2 or not _HEX_CHARS.fullmatch(text):
+        return None
+    try:
+        decoded = bytes.fromhex(text).decode("utf-8")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return decoded if _is_printable_text(decoded) else None
+
+
+def _base64_decode(value: str) -> str | None:
+    text = value.strip()
+    if len(text) < 8 or len(text) % 4 or not _BASE64_CHARS.fullmatch(text):
+        return None
+    try:
+        decoded = base64.b64decode(text, validate=True).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        return None
+    return decoded if _is_printable_text(decoded) else None
+
+
+_DECODER_BY_NAME = {
+    "rot13": lambda value: codecs.decode(value, "rot_13"),
+    "reverse": lambda value: value[::-1],
+    "hex": _hex_decode,
+    "base64": _base64_decode,
+}
+
+# The four single primitives plus every ordered pair of two distinct
+# primitives. Triples are excluded: the fuzz corpus has no case with
+# three encodings, and a third layer doubles the variant count for
+# nothing measured.
+DECODE_SEQUENCES: tuple[tuple[str, ...], ...] = (
+    tuple((name,) for name in _DECODER_BY_NAME)
+    + tuple(
+        (first, second)
+        for first in _DECODER_BY_NAME
+        for second in _DECODER_BY_NAME
+        if first != second
+    )
+)
+
+
+def decode_span(span: str, sequence: tuple[str, ...]) -> str | None:
+    """Apply a decode sequence to one span; None when a step fails."""
+    current: str | None = span
+    for name in sequence:
+        if current is None:
+            return None
+        current = _DECODER_BY_NAME[name](current)
+    return current
+
+
+def _decode_spans(value: str) -> list[tuple[int, int, str]]:
+    """Spans a decode may apply to: the whole leaf, quoted spans, and
+    long base64/hex runs inside prose. Runs are needed for the
+    base64-in-SQL-literal shape; the whole-leaf span is needed for a
+    leaf that is itself one encoded value."""
+    spans: list[tuple[int, int, str]] = [(0, len(value), value)]
+    seen = {(0, len(value))}
+    for match in re.finditer(r"'([^']*)'|\"([^\"]*)\"", value):
+        if match.group(1) is not None:
+            start, end, inner = match.start(1), match.end(1), match.group(1)
+        else:
+            start, end, inner = match.start(2), match.end(2), match.group(2)
+        if inner and (start, end) not in seen:
+            seen.add((start, end))
+            spans.append((start, end, inner))
+    for pattern in (r"[A-Za-z0-9+/=]{12,}", r"[0-9a-fA-F]{16,}"):
+        for match in re.finditer(pattern, value):
+            if (match.start(), match.end()) not in seen:
+                seen.add((match.start(), match.end()))
+                spans.append((match.start(), match.end(), match.group(0)))
+    return spans
+
+
+def decode_readings(value: str) -> tuple[str, ...]:
+    """Decoded readings of a leaf: every decode sequence applied to
+    every span, spliced back into the leaf. Each decoded result is
+    also tried percent-decoded (an encoding over a percent-encoded
+    payload reveals the escapes only after the decode). Results
+    identical to the input are dropped."""
+    readings: list[str] = []
+    seen = {value}
+    for start, end, span in _decode_spans(value):
+        for sequence in DECODE_SEQUENCES:
+            decoded = decode_span(span, sequence)
+            if decoded is None or decoded == span:
+                continue
+            for candidate in (decoded, percent_decode(decoded)):
+                spliced = value[:start] + candidate + value[end:]
+                if spliced not in seen:
+                    seen.add(spliced)
+                    readings.append(spliced)
+    return tuple(readings)
 
 
 def is_opaque(value: str) -> bool:
