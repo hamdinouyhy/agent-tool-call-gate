@@ -204,10 +204,10 @@ def _credential_match(
                     # after the value itself was checked, so a credential
                     # inside the value still reports the value's own path.
                     joined = key + "=" + child
+                    joined_variants = scan_variants(joined)
                     for pattern in policy.credentials:
                         if any(
-                            has_pattern(pattern, variant)
-                            for variant in scan_variants(joined)
+                            has_pattern(pattern, variant) for variant in joined_variants
                         ):
                             return pattern.name, ".".join(path)
         elif isinstance(item, list):

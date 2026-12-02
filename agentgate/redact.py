@@ -7,7 +7,7 @@ from typing import Any
 
 from .matching import has_pattern
 from .matching import matches as pattern_matches
-from .normalize import JOIN_STRIP_CHARS, scan_variants
+from .normalize import JOIN_STRIP_CHARS, scan_variants, strip_join_separators
 from .policy import Policy
 
 _PEM_COMPLETE = re.compile(
@@ -82,15 +82,13 @@ def _redact_string(value: str, policy: Policy) -> str:
     return "".join(parts)
 
 
-def _stripped_with_map(plain: str) -> tuple[str, list[int]]:
-    """Strip join separators, keeping the plain-join index of each kept char."""
-    kept: list[str] = []
+def _position_map(plain: str) -> list[int]:
+    """Plain-join index of each kept char in the stripped join."""
     pos_map: list[int] = []
     for index, char in enumerate(plain):
         if char not in JOIN_STRIP_CHARS:
-            kept.append(char)
             pos_map.append(index)
-    return "".join(kept), pos_map
+    return pos_map
 
 
 def _join_redacted_dict(value: dict, policy: Policy) -> dict:
@@ -135,12 +133,18 @@ def _join_redacted_dict(value: dict, policy: Policy) -> dict:
             if leaf_start < end and start < leaf_end:
                 overlaps.setdefault(path, name)
 
-    stripped, pos_map = _stripped_with_map(plain)
+    stripped = strip_join_separators(plain)
+    pos_map: list[int] | None = None
     for pattern in patterns:
         for start, end in pattern_matches(pattern, plain):
             mark(start, end, pattern.name)
         if stripped != plain:
             for start, end in pattern_matches(pattern, stripped):
+                # The position map is a Python-level loop over the
+                # whole join, so build it only when a stripped match
+                # actually needs its spans translated back.
+                if pos_map is None:
+                    pos_map = _position_map(plain)
                 mark(pos_map[start], pos_map[end - 1] + 1, pattern.name)
     if not overlaps:
         return value
@@ -187,14 +191,16 @@ def redact(value: Any, policy: Policy) -> Any:
                 # come from the key alone: a field named by an email
                 # address would otherwise redact its innocent value.
                 joined = key + "=" + item
+                # The variants are built once, outside the per-pattern
+                # loop: rebuilding them for every pattern costs a full
+                # rescan of a long value seven times over.
+                key_variants = scan_variants(key)
+                joined_variants = scan_variants(joined)
                 for pattern in (*policy.credentials, *policy.pii):
-                    if any(
-                        has_pattern(pattern, variant) for variant in scan_variants(key)
-                    ):
+                    if any(has_pattern(pattern, variant) for variant in key_variants):
                         continue
                     if any(
-                        has_pattern(pattern, variant)
-                        for variant in scan_variants(joined)
+                        has_pattern(pattern, variant) for variant in joined_variants
                     ):
                         item = f"[REDACTED:{pattern.name}]"
                         break
