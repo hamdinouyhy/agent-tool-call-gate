@@ -129,13 +129,17 @@ def classify_sql(sql: str) -> str | None:
     # "WHERE note = 'delete the file'" still allows, and identifiers such as
     # a column named update_count are not words in this set. REPLACE and
     # TRUNCATE are deliberately absent: both are scalar functions in some
-    # dialects, so a bare word scan would deny legitimate SELECTs. This runs
-    # before the INTO check: "SELECT 1 INSERT INTO log VALUES (1)" is a
+    # dialects, so a bare word scan would deny legitimate SELECTs. GRANT
+    # and REVOKE are absent for the same reason: neither is a SQLite
+    # statement, so "SELECT grant FROM t" and "SELECT 1 AS grant" are
+    # valid SQLite, and "SELECT 1 GRANT ..." is invalid SQL everywhere;
+    # the stacked form is still caught by the semicolon check above.
+    # This runs before the INTO check: "SELECT 1 INSERT INTO log VALUES (1)" is a
     # second statement, not a SELECT ... INTO.
     if any(
         token.kind == "word"
         and token.value.upper()
-        in {"DROP", "DELETE", "UPDATE", "INSERT", "ALTER", "CREATE", "GRANT", "REVOKE"}
+        in {"DROP", "DELETE", "UPDATE", "INSERT", "ALTER", "CREATE"}
         for token in tokens
     ):
         return "sql:not_select"
