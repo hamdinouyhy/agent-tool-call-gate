@@ -355,7 +355,26 @@ class AuditLog:
                     table, column, agent_id, call_id, source, unique, ts
                 )
                 changes[f"added_{family}"] = unique
-            self._prune_shingles(agent_id)
+            # A correction must never touch another call's taint. The
+            # shingle prune (amendment A2) used to run here, and it
+            # deleted a corrected call's shingles whenever an older
+            # call was retracted: the prune drops shingles older than
+            # the oldest surviving fragment, and a retraction moves
+            # that floor past the corrected call. Stale shingles fail
+            # closed until the next observe prunes them, so the prune
+            # stays on the observe path only.
+            if (fragments or shingles) and not changes["added_fragments"] and not changes["added_shingles"]:
+                # Total truncation: the correction stored nothing, but
+                # the old rows are already deleted in this transaction.
+                # Fail loud so the caller knows the correction did not
+                # take effect; the rollback below restores the old rows
+                # and no correction entry is appended. Partial
+                # truncation stays as-is per amendment A4 (audited).
+                # Retractions ("") and public-source corrections pass
+                # no fingerprints at all, so they never raise here.
+                raise AuditError(
+                    "correction stored nothing: both taint families are full"
+                )
             details = {"actor": actor, "reason": reason, "source": source, **changes}
             row = {
                 "seq": self._seq + 1,
