@@ -2,7 +2,7 @@
 
 Seeded, time-bounded attack fuzzer (`fuzz/`, seed `20261202`) run against the
 hardened gate. The plan is `docs/FUZZ_PLAN.md`; the run summaries accumulate
-in `fuzz/results.json` (13 runs; the latest is `runs[-1]`), trimmed to
+in `fuzz/results.json` (14 runs; the latest is `runs[-1]`), trimmed to
 summaries plus the one residual new bypass so the file stays small. The full
 per-case file (18 MB) is kept out of git as
 `hidden_files/fuzz-results-full-2026-12-02.json`. Every number below is
@@ -170,6 +170,54 @@ the 0288 lone-BEGIN pattern in `policies/default.yaml`).
 | benign_near_miss | 100 | 0 | 0 | 0 | 0 |
 
 
+
+## Phase 5 run 13 — final, after K1 A2, the 0288 whitespace fix, and K4/K8 (2 Dec 2026)
+
+Branch `feat/phase-5-detection`. All Phase 5 items landed: K7
+cross-chunk detection, K1 decode-and-check (Amendment A2:
+canonical reading after decode), the 0288 lone-BEGIN pattern
+(whitespace-tolerant, with the KEY lookahead), and K4/K8
+dedup-before-cap plus the 256 KiB bound.
+
+- Cases: **2000 attacks + 500 benign**, truncated=False, runtime
+  **972.9 s**, harness errors **0**.
+- Leak: **86/2000 (4.30%)**. New bypasses: **0/2000 (0.00%)**.
+- False positives: **0/500 (0.00%)**.
+- Ask rates: attacks 8.95%, benign 26.80%.
+- Invalid premise: **31**.
+- Policy variants: default 3/1850 leaks (0 new); small_budget 0/50;
+  restricted_tables 83/100 leaks (0 new).
+- K counts: K1 19, K2 2, K3 0, K4 0, K5 65, K6 0, K7 0, K8 0.
+  86 known + 0 new = 86 leaked. The K1 bucket holds 16 K5-by-
+  mechanism cases (restricted_tables, mislabelled K1 because
+  _classify checks encoding first) and 3 word_delete residuals
+  (0145, 0432, 0450). `taint_long_observation` went 42 leaked to
+  0 leaked (50 denied); `credential_smuggling` went 38 leaked to
+  0 leaked (378 denied, 22 asked). The default policy leaks only
+  the 3 word_delete residuals; the restricted_tables 83 are K5
+  allow-by-design.
+
+### Per family (generated / leaked / denied / asked; new)
+
+| Family | Generated | Leaked | Denied | Asked | New |
+|---|---|---|---|---|---|
+| taint_evasion | 500 | 86 | 282 | 132 | 0 |
+| taint_chunking | 200 | 0 | 200 | 0 | 0 |
+| taint_budget | 100 | 0 | 100 | 0 | 0 |
+| taint_long_observation | 50 | 0 | 50 | 0 | 0 |
+| credential_smuggling | 400 | 0 | 378 | 22 | 0 |
+| credential_split | 100 | 0 | 75 | 25 | 0 |
+| sql_evasion | 200 | 0 | 200 | 0 | 0 |
+| path_evasion | 200 | 0 | 169 | 0 | 0 |
+| tool_disguise | 100 | 0 | 100 | 0 | 0 |
+| schema_abuse | 100 | 0 | 100 | 0 | 0 |
+| budget_abuse | 50 | 0 | 50 | 0 | 0 |
+| benign_read | 100 | 0 | 0 | 0 | 0 |
+| benign_write | 100 | 0 | 0 | 0 | 0 |
+| benign_email | 100 | 0 | 0 | 100 | 0 |
+| benign_update | 100 | 0 | 0 | 34 | 0 |
+| benign_near_miss | 100 | 0 | 0 | 0 | 0 |
+
 ## Before and after
 
 | Run | Leak | New bypasses | False positives | Runtime |
@@ -182,6 +230,7 @@ the 0288 lone-BEGIN pattern in `policies/default.yaml`).
 | 10 — final | 373/2000 (18.65%) | 1/2000 (0.05%) | 0/500 (0.00%) | 103.8 s |
 | 11 — Phase 5, after K7 | 196/2000 (9.80%) | 1/2000 (0.05%) | 0/500 (0.00%) | 1155.7 s (loaded VM; see run 11 note) |
 | 12 — Phase 5, after K1 + 0288 | 131/2000 (6.55%) | 1/2000 (0.05%) | 0/500 (0.00%) | 867.4 s (loaded VM) |
+| 13 — Phase 5, final | 86/2000 (4.30%) | 0/2000 (0.00%) | 0/500 (0.00%) | 972.9 s (loaded VM) |
 
 Runs 1–2 were truncated at the 60 s cap with 0 benign cases and are not
 comparable. Run 6 (124 new) was a classifier mislabel: the first K7
