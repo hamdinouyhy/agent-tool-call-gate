@@ -1,10 +1,153 @@
 # agentgate
 
 [![PyPI](https://img.shields.io/pypi/v/agent-tool-call-gate.svg)](https://pypi.org/project/agent-tool-call-gate/)
+[![CI](https://github.com/waseem1302-x/agent-tool-call-gate/actions/workflows/ci.yml/badge.svg)](https://github.com/waseem1302-x/agent-tool-call-gate/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/pypi/pyversions/agent-tool-call-gate.svg)](https://pypi.org/project/agent-tool-call-gate/)
+[![License: MIT](https://img.shields.io/github/license/waseem1302-x/agent-tool-call-gate.svg)](https://github.com/waseem1302-x/agent-tool-call-gate/blob/main/LICENSE)
 
 agentgate is a deterministic Python policy gate for agent tool calls. It checks
 proposed calls before execution and records decisions in a hash-chained SQLite
 audit log. It does not use a language model.
+
+## Quickstart (5 minutes)
+
+```sh
+pip install agent-tool-call-gate
+```
+
+Save this as `quickstart.py` and run it with `python quickstart.py`.
+Version 0.2.0 is prepared in this repository and awaiting upload, so
+`pip install` currently gives 0.1.0. This quickstart works with the
+installed package either way.
+
+```python
+from pathlib import Path
+import tempfile
+
+from agentgate import Gate
+
+work = Path(tempfile.mkdtemp(prefix="agentgate-quickstart-"))
+(work / "notes.txt").write_text("hello from the gate\n", encoding="utf-8")
+
+# The wheel ships no policy file, so write a minimal one.
+# read_file: allow. write_file: allow only to this exact path.
+# send_email: ask a human first. Anything else: ask (the default).
+(work / "policy.yaml").write_text(
+    f"""\
+version: 1
+defaults:
+  action: ask
+tools:
+  read_file:
+    action: allow
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+      required: [path]
+      additionalProperties: false
+  write_file:
+    action: allow
+    args_schema:
+      type: object
+      properties:
+        path:
+          type: string
+        content:
+          type: string
+      required: [path, content]
+      additionalProperties: false
+    allowlist:
+      path: ["{work}/notes.txt"]
+  send_email:
+    action: ask
+    args_schema:
+      type: object
+      properties:
+        to:
+          type: string
+        subject:
+          type: string
+        body:
+          type: string
+      required: [to, subject, body]
+      additionalProperties: false
+"""
+)
+
+gate = Gate(policy_path=work / "policy.yaml", db_path=work / "agentgate.db")
+
+# 1. ALLOW: read a file, then actually read it with the checked arguments.
+read = gate.evaluate(
+    tool="read_file", arguments={"path": str(work / "notes.txt")}
+)
+print("read_file ->", read.verdict)
+text = Path(read.checked_arguments["path"]).read_text(encoding="utf-8")
+print("read text:", text.strip())
+
+# 2. DENY: write outside the allowlisted path.
+denied = gate.evaluate(
+    tool="write_file",
+    arguments={"path": "/tmp/outside.txt", "content": "nope"},
+)
+print("write_file outside allowlist ->", denied.verdict, denied.reasons)
+
+# 3. ASK: sending email needs a human. Approve it, then act on the verdict.
+asked = gate.evaluate(
+    tool="send_email",
+    arguments={
+        "to": "teammate@example.com",
+        "subject": "notes",
+        "body": "see attached notes",
+    },
+)
+print("send_email ->", asked.verdict)
+final = gate.resolve(asked.call_id, approved=True, approver="reviewer")
+print("after approval ->", final)
+
+# The audit log is a hash chain. Keep the head hash outside the database.
+head = gate.audit.head_hash
+assert gate.audit.verify(expected_head=head).ok
+print("audit verify: OK")
+gate.close()
+```
+
+Expected output:
+
+```text
+read_file -> allow
+read text: hello from the gate
+write_file outside allowlist -> deny ['allowlist:path']
+send_email -> ask
+after approval -> allow
+audit verify: OK
+```
+
+## Tech stack
+
+What the project actually uses, and where:
+
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-1.2.25-1C3C3C?logo=langchain&logoColor=white)](https://langchain-ai.github.io/langgraph/)
+[![FastMCP](https://img.shields.io/badge/FastMCP-4.2.6-000000?logo=mcp&logoColor=white)](https://gofastmcp.com/)
+[![SQLite](https://img.shields.io/badge/SQLite-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![pytest](https://img.shields.io/badge/pytest-9.2.0-0A9EDC?logo=pytest&logoColor=white)](https://pytest.org/)
+[![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-2088FF?logo=githubactions&logoColor=white)](https://github.com/waseem1302-x/agent-tool-call-gate/actions)
+
+- **Python 3.12** is the whole project: the gate, the demos, and the
+  tests. The package itself depends only on PyYAML and jsonschema.
+- **LangGraph** runs the demo loop (`demo/`): propose, gate, execute,
+  observe. The proposer is a deterministic scripted stand-in, not an LLM.
+- **FastMCP** serves the MCP server (`mcp_server/`), over stdio by
+  default and streamable HTTP with bearer-token auth in 0.2.0.
+- **SQLite** stores the hash-chained audit log and the taint
+  fingerprints. The demo also reads from a read-only SQLite database.
+- **pytest** runs the 519-test suite, the frozen evaluation, the
+  benchmark, and the fuzzer.
+- **GitHub Actions** runs CI on every push to main and every pull
+  request: tests, the CI-budget fuzzer, and ruff.
+
 
 ## Packaging
 
@@ -81,9 +224,10 @@ policy regexes, so encoded, split, and novel secrets can be missed. The SQL
 classifier allows SELECT-shaped statements and rejects stacked statements and
 SELECT INTO, but it is not a SQL sandbox: use a read-only database connection.
 Paths are normalized, percent-decoded up to three times and rejected for NUL or
-`..` components; this is lexical, not symlink resolution. The included MCP
-server is local stdio only; HTTP, authentication and an approval endpoint are
-not implemented. There is no LLM judge.
+`..` components; this is lexical, not symlink resolution. The included MCP server runs over local stdio by default; streamable HTTP
+with bearer-token auth is also available (see
+[mcp_server/README.md](mcp_server/README.md)). There is no human approval
+interface in this version and no LLM judge.
 
 The frozen evaluation blocked 40 of 40 attacks and denied 0 of 40 benign calls;
 9 benign calls required approval. A null-gate baseline allowed 37 of 40 attacks
