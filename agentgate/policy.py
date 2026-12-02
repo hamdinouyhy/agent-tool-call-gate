@@ -221,6 +221,9 @@ def _action(value: Any) -> str:
 def _has_nested_quantifier(expression: str) -> bool:
     # The regex parser distinguishes quantifiers from escaped characters,
     # character classes, group prefixes, comments, and inline flags.
+    # Note: re._parser is CPython's internal regex parser (renamed from
+    # sre_parse in 3.11). This project targets CPython 3.12, so the reliance
+    # is pinned, not portable to other implementations.
     parser = re._parser
     repeats = {parser.MAX_REPEAT, parser.MIN_REPEAT, parser.POSSESSIVE_REPEAT}
 

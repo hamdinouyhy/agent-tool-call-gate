@@ -254,6 +254,26 @@ The DeepSeek D3 test was verified fail-first directly: it failed on pre-fix
 code with peak allocation 100,001,357 bytes. After the fixes the full suite
 is **225 passed, 0 failed**.
 
+## Gemini review of the round-2b fixes (API, gemini-3.5-flash-lite)
+
+Verdict **APPROVE WITH CHANGES**, 2 minors, no blocker or major. Full reply:
+`hidden_files/reviews-round2b-gemini.txt`.
+
+1. Minor: `_has_nested_quantifier` uses the private CPython regex parser
+   (`re._parser`). ACCEPTED. The reliance is now documented in the code
+   comment (CPython internal parser, renamed from `sre_parse` in 3.11; the
+   project targets CPython 3.12, so the reliance is pinned, not portable).
+   No behavior change; the 20 nested-quantifier rejection tests already
+   exercise it on CPython.
+2. Minor: `Gate.__init__` supposedly skips schema validation on its internal
+   validators. REFUTED by probe. `_build_policy` (called by `Policy.load`,
+   which `Gate.__init__` runs first) already calls
+   `validator_cls.check_schema(schema)` on every tool schema at load
+   (`policy.py`, line 466). Probe: a policy with an invalid schema
+   (`{type: nonsense}`) raises `PolicyError: invalid schema` at load, so
+   `Gate.__init__` only ever sees a validated schema. A second
+   `check_schema` there would be dead code. No change made.
+
 ## What is still NOT fixed (known limitations, unchanged)
 
 - Duplicate call-id detection resets on reopen (documented in
