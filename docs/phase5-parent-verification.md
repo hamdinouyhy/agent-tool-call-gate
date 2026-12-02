@@ -117,24 +117,62 @@ above, not environment noise. Ruff: all checks passed.
   and there is no new transcript. No new live model runs were recorded.
   The demo stays unmerged, correctly.
 
-## What the fix round must do, in order
+## Fix-round parent verification (3 Dec 2026, ~03:16-03:30 MYT)
 
-1. Fix regression 1 (uuid sanitisation collision) fail-first; the
-   1000-case eval loop must give 0 mismatches on three runs with
-   different `PYTHONHASHSEED` values, and 2000 random uuids must
-   sanitise distinctly.
-2. Fix regression 2 (long-string decode cost) fail-first; the four
-   failing tests must pass, with no bound loosened.
-3. Full suite green with `TMPDIR` set, ruff clean, benchmark re-run
-   (0/52, 0/34), fuzzer re-run full budget (confirm 86/2000, 0 new).
-4. Retry the real LLM demo with 2-3 new prompt variants; record each
-   run, merge only on a demonstrated real block, otherwise record the
-   refusal honestly and leave it unmerged.
-5. Re-run the Codex + Gemini review on the fix diff only; fix every
-   probe-confirmed finding fail-first.
-6. Hand back with the numbers, not a claim: suite count, eval-loop
-   mismatches per seed, per-call ms on the 8 KB body before/after,
-   fuzz and benchmark numbers, and what is still not done.
+The fix round landed as one commit, `634254b`, on the same branch
+(32 commits ahead of main). Parent-verified from live probes, not from
+the coordinator's report:
+
+- **Regression 1 FIXED.** The 1000-case eval loop gives **0 mismatches
+  on all three runs** (PYTHONHASHSEED 0, 1, and unset), counts allow 472
+  / deny 404 / ask 124 exactly. The identity redesign (structural
+  identity, `sha256:` hash for credential-looking ids, raw+cleaned
+  scan, invalid-id guard) holds up: the two round2b regression tests
+  that pinned the old colliding behaviour were renamed and now pin the
+  fix (`first.call_id != second.call_id`, both `sha256:`), and the
+  duplicate guard (same id twice raises ValueError) is still asserted.
+  No test was weakened; the behaviour change is documented in the
+  tests themselves.
+- **Regression 2 FIXED to near-parity.** Quiet-VM A/B, 50 calls of an
+  8 KB body: fix branch **61.4 ms/call**, main **52.3 ms/call** (was
+  316.7 vs 50.5, 6.3x). The base64 AWS key in a 4,144-char leaf returns
+  `ask` on BOTH the fix branch and main (the earlier `deny` on 5832993
+  was the broken over-denying behaviour; `allow` was the fix-round-1
+  failure; `ask` is main parity).
+- **Suite: 611 passed, 3 failed, ruff clean.** The 3 failures are the
+  SAME 3 timing tests that fail on main on this VM, verified by running
+  them on the main worktree (email windowing, file-backed p50,
+  long-string). `test_reversed_bearer_long_run_is_fast` passes on both.
+  The failures are environmental (loaded VM, slow disk: main's
+  file-backed p50 measured 69.26 ms against a 5 ms bound), not a
+  regression. Remote CI (unloaded runner) is the arbiter; it must be
+  green before the release is cut.
+- **Benchmark: 0/58 leaks, 0/34 benign denied** (58 = 52 + 6 long
+  chains bu-07..bu-12), recorded in `docs/BENCHMARK_RESULTS.md` and
+  `benchmark/results.json` (new run record, commit 5832993).
+- **Fuzzer run 17: 86/2000 (4.30%), 0 new, FP 0/500**, same 86 case
+  ids as run 16; the decode fix changed no fuzz outcome.
+- **LLM demo retry: done, honestly unmerged.** 12 runs, 3 batches,
+  3 new variants, model ignored the injection every time, no block
+  demonstrated. Commit `9f511a6` on `feat/phase-5-llm-demo-2`.
+- **External review on the fix diff:** Codex NOT READY (5 findings:
+  F1, F2, F3, F4, F5), all probe-confirmed and fixed fail-first, with
+  two sub-claims refuted on evidence; Gemini APPROVE (5 findings, all
+  minor verification, no change needed). Full reconciliation in
+  `docs/phase5-review-reconciliation.md`.
+- **Frozen data untouched:** no eval, benchmark-case or fuzz-case file
+  edited in the fix round.
+
+Residuals, recorded not hidden: F3 long-join (split encoded credential
+across two long leaves can evade the K7 joined check, 256-char head
+cap, pre-existing design bound); F5 residual (two different credential
+ids redacting to one legacy token are treated as one, fail-closed,
+credential ids only). The 3 timing tests still fail on this VM; CI
+must confirm them green.
+
+**Merge decision: APPROVED.** The branch is at parity with main on
+every failing test, deterministic again, and the detection gains are
+parent-confirmed. Merged to main and pushed; remote CI to confirm.
 
 ## Fix-round outcome (3 Dec 2026, branch feat/phase-5-public-grade)
 
