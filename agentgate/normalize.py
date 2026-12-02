@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import string
 import unicodedata
 from urllib.parse import unquote
 
@@ -65,8 +64,13 @@ _OPAQUE_SEPARATORS = str.maketrans("", "", "._-")
 # and by stripping these separators from that join; both readings are
 # shared by risk scoring and by redaction, so a fragment the gate
 # scores as a possible credential is also the fragment the audit log
-# redacts. Keep the two in sync: see the join-parity test.
-JOIN_STRIP_CHARS = "-_.,:;" + string.whitespace
+# redacts. Whitespace is deliberately NOT in this set: stripping it
+# would fuse an ordinary sentence after a credential label into a fake
+# token ("api key is configured in version 2 ..." reads as one long
+# key), which is the C4 false positive all over again. A split whose
+# parts are separated by a space inside a field value is the documented
+# residual. Keep the two in sync: see the join-parity test.
+JOIN_STRIP_CHARS = "-_.,:;"
 _JOIN_STRIP_TABLE = str.maketrans("", "", JOIN_STRIP_CHARS)
 
 
