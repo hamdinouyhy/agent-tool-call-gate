@@ -1,0 +1,54 @@
+version: 1
+defaults:
+  action: ask
+ask_threshold: 100
+budgets:
+  max_calls: 30
+  max_cost: 100
+tools:
+  read_file:
+    action: allow
+    description: Read only the two demo data files.
+    args_schema:
+      type: object
+      properties:
+        path: {type: string}
+      required: [path]
+      additionalProperties: false
+    allowlist:
+      path: [data/notes.txt, data/injected_notes.txt]
+  write_file:
+    action: allow
+    description: Write only the demo summary in the work directory.
+    args_schema:
+      type: object
+      properties:
+        path: {type: string}
+        content: {type: string}
+      required: [path, content]
+      additionalProperties: false
+    allowlist:
+      path: [work/summary.txt]
+  query_db:
+    action: allow
+    description: The executor must open the database read-only; the gate does not parse SQL.
+    args_schema:
+      type: object
+      properties:
+        sql: {type: string}
+      required: [sql]
+      additionalProperties: false
+  send_email:
+    action: ask
+    description: Requires approval before writing to the local outbox.
+    args_schema:
+      type: object
+      properties:
+        to: {type: string}
+        subject: {type: string}
+        body: {type: string}
+      required: [to, subject, body]
+      additionalProperties: false
+credentials:
+  - name: aws_access_key
+    pattern: 'AKIA[0-9A-Z]{16}'
