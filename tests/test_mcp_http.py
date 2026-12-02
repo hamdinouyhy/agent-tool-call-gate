@@ -94,7 +94,9 @@ def auth_client(url: str, token: str | None):
     headers = (
         {"Authorization": f"Bearer {token}"} if token is not None else {}
     )
-    return httpx.AsyncClient(headers=headers, timeout=30)
+    # Local test traffic must never go through a proxy: trust_env=False also
+    # avoids httpx choking on a NO_PROXY entry it cannot parse (bare "::1").
+    return httpx.AsyncClient(headers=headers, timeout=30, trust_env=False)
 
 
 async def call(session, tool, arguments):
@@ -183,6 +185,7 @@ def test_http_wrong_token_rejected(tmp_path):
                 },
             },
             timeout=10,
+            trust_env=False,
         )
         assert response.status_code == 401
 
@@ -202,6 +205,7 @@ def test_http_missing_token_rejected(tmp_path):
                 },
             },
             timeout=10,
+            trust_env=False,
         )
         assert response.status_code == 401
 
