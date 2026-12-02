@@ -8,6 +8,7 @@ fixed behaviour, and the pre-existing suite must still pass beside it.
 """
 
 import base64
+import itertools
 import time
 
 from conftest import DEFAULT_POLICY
@@ -17,6 +18,14 @@ from agentgate.normalize import decode_readings, scan_variants
 from agentgate.redact import redact
 from agentgate.risk import has_match
 from agentgate.taint import observation_hashes
+
+# Explicit call ids, not auto-generated uuids. About 20% of uuid4 hex
+# ids are phone-redacted by sanitise(), and two fully redacted ids
+# collide on the same "[REDACTED:phone]" key: the second evaluate()
+# then raises "duplicate call id" (the raw ids differ, the sanitised
+# ids do not). _split_write_denies opens four gates on one audit DB,
+# so the collision can also fire across gates via _seen_at_start.
+_IDS = itertools.count(1)
 
 AKIA = "AKIAIOSFODNN7EXAMPLE"  # AWS documented example key, not a real secret
 API_TOKEN = "abcdefghijklmnop"  # 16 chars, matches the api_key pattern shape
@@ -35,6 +44,7 @@ def observe(gate, text=SENTENCE):
         tool="read_file",
         arguments={"path": "/home/agent/private/x"},
         agent_id="alice",
+        call_id=f"review-{next(_IDS)}",
     )
     gate.observe(result.call_id, text)
     return result
@@ -45,6 +55,7 @@ def write(gate, text, path="/tmp/notes.txt"):
         tool="write_file",
         arguments={"path": path, "content": text},
         agent_id="alice",
+        call_id=f"review-{next(_IDS)}",
     )
 
 
