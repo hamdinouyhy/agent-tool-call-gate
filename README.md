@@ -196,7 +196,9 @@ can be resolved once. Budget counters belong to the lifetime of a gate.
 `flow.restricted_prefixes` and `flow.restricted_tables` mark read sources as
 restricted. Callers must report each successfully executed, allowed `read_file`
 or `query_db` result as a string with `gate.observe(call_id, result)` on the same
-gate instance. Use the same `agent_id` for subsequent calls in that session. The
+gate instance. A tool listed in `flow.read_tools` is reported the same way: its
+result is observed exactly like a built-in read, with the tool name as its
+source. Use the same `agent_id` for subsequent calls in that session. The
 gate stores bounded hashes, not the observed text. Matching copies in writes to
 broader paths or tables and uploads are denied; matching email proposals ask for
 approval. Fingerprints and duplicate call IDs persist in the audit database.

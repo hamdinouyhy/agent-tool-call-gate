@@ -104,9 +104,13 @@ def _make_handler_class():
                     raise GateApprovalRequiredError(decision)
             elif decision.verdict != "allow":
                 raise GateBlockedError(decision)
-            if decision.tool in {"read_file", "query_db"}:
+            # Classify with the raw tool name from the run, never the
+            # decision's sanitised name: sanitising is many-to-one, so
+            # a non-read whose name redacts to the same token as a
+            # read must not be retained as a pending read.
+            if self.gate.is_read_tool(name):
                 with self._lock:
-                    self._reads[str(run_id)] = decision
+                    self._reads[str(run_id)] = (decision, name)
                     while len(self._reads) > _MAX_PENDING_READS:
                         self._reads.pop(next(iter(self._reads)))
 
@@ -126,8 +130,9 @@ def _make_handler_class():
 
         def on_tool_end(self, output, *, run_id, **kwargs):
             with self._lock:
-                decision = self._reads.pop(str(run_id), None)
-            if decision is not None:
+                entry = self._reads.pop(str(run_id), None)
+            if entry is not None:
+                decision, name = entry
                 # The output may be the tool's raw return (a string)
                 # or a ToolMessage (tool-call input shape): extract
                 # text from either, including content blocks. A result
@@ -137,7 +142,7 @@ def _make_handler_class():
                 content = getattr(output, "content", output)
                 text = _extract_text(content)
                 if text is not None:
-                    _observe(self.gate, self._lock, decision, text)
+                    _observe(self.gate, self._lock, decision, text, name)
 
         def on_tool_error(self, error, *, run_id, **kwargs):
             with self._lock:

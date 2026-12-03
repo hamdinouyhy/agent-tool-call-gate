@@ -2,7 +2,10 @@
 
 The integrations use the same Gate and policy as the rest of the project. They
 deny calls blocked by policy and require approval for `ask` decisions. Allowed
-`read_file` and `query_db` results are observed for taint tracking.
+`read_file`, `query_db`, and `flow.read_tools` results are observed for taint
+tracking. Reads are classified by the raw tool name, never the sanitised one:
+two distinct tools can sanitise to the same token, so a non-read whose name
+redacts like a read's is never observed or retained as a pending read.
 
 - LangGraph: `node = gated_tool_node(gate, tools, on_ask=lambda decision: True)`
 - LangChain: `handler = GateCallbackHandler(gate, on_ask=lambda decision: True)`

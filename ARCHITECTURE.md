@@ -79,6 +79,18 @@ Loaded from a YAML file, validated at load time. A policy has:
   costs; each tool declares `cost` in the policy, an integer at least 0).
 - `flow`: optional `restricted_prefixes` and `restricted_tables` lists that
   classify observation sources and destinations; path matching is lexical.
+  Also optional: `read_tools`, a list of tool names whose results the gate
+  observes for taint tracking, in addition to the built-in `read_file` and
+  `query_db`. A listed tool must be declared in `tools`, and must not be
+  one of the built-ins: the built-ins keep their own scoped sources (a
+  `read_file` result is fingerprinted only under a restricted prefix, a
+  `query_db` result only for a restricted table), and listing one would
+  promise fingerprinting the scoping does not provide. Its observation
+  source is the tool name with a `:*` suffix, so every result from it is
+  fingerprinted; there is no path or table to scope it to. Reads are
+  classified by the raw tool name (`Gate.is_read_tool`): sanitised names
+  are many-to-one, so a non-read whose name redacts to the same token as
+  a read must never be mistaken for one.
 - `tools`: a map from tool name to a rule:
   - `action`: `allow`, `deny`, or `ask`.
   - `description`: human-readable, what the tool does and why the rule is what it is.

@@ -187,6 +187,11 @@ class Policy:
     path: Path
     restricted_prefixes: tuple[str, ...] = ()
     restricted_tables: tuple[str, ...] = ()
+    # Tools declared in flow.read_tools, in addition to the built-in
+    # read_file and query_db, whose results the gate observes. Empty
+    # by default: with no list declared, only the two built-ins are
+    # observed, exactly as before.
+    read_tools: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, path: str | Path) -> Policy:
@@ -435,7 +440,9 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         _integer(budgets["max_cost"], "max cost") if "max_cost" in budgets else None
     )
     flow = _object(
-        doc.get("flow", {}), {"restricted_prefixes", "restricted_tables"}, "flow"
+        doc.get("flow", {}),
+        {"restricted_prefixes", "restricted_tables", "read_tools"},
+        "flow",
     )
     restrictions = []
     for key in ("restricted_prefixes", "restricted_tables"):
@@ -447,6 +454,16 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         ):
             raise PolicyError(f"invalid {key}")
         restrictions.append(tuple(values))
+    read_tools_raw = flow.get("read_tools", [])
+    if (
+        not isinstance(read_tools_raw, list)
+        or any(
+            not isinstance(value, str) or not value or len(value) > 256
+            for value in read_tools_raw
+        )
+        or len(set(read_tools_raw)) != len(read_tools_raw)
+    ):
+        raise PolicyError("invalid read_tools")
     tool_map = doc.get("tools")
     if not isinstance(tool_map, dict) or any(
         not isinstance(name, str) or not name or len(name) > 256 for name in tool_map
@@ -517,6 +534,21 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
             _freeze(allowlist),
             nested,
         )
+    # A declared read tool that is not in tools can never be allowed
+    # (an unlisted tool is denied outright), so naming one is a typo,
+    # not a read. Reject it at load time instead of silently observing
+    # nothing.
+    unknown_read_tools = [name for name in read_tools_raw if name not in tools]
+    if unknown_read_tools:
+        raise PolicyError("read_tools names a tool not in tools")
+    # The built-ins keep their own scoped sources (a read_file result
+    # is fingerprinted only under a restricted prefix, a query_db
+    # result only for a restricted table). Listing one would promise
+    # fingerprinting the scoping does not provide, so reject it and
+    # say so instead of silently observing nothing for the unscoped
+    # reads.
+    if "read_file" in read_tools_raw or "query_db" in read_tools_raw:
+        raise PolicyError("read_tools must not list read_file or query_db")
     return Policy(
         1,
         default_action,
@@ -529,4 +561,5 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
         digest,
         path,
         *restrictions,
+        read_tools=tuple(read_tools_raw),
     )

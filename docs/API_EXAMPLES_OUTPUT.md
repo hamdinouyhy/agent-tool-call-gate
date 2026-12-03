@@ -72,10 +72,16 @@ policy hash: d0de5d68c1504f8e9a15e7720ad05af389b0abbb835087cad81ec15a167e83a9
 ## Example 9
 
 ```text
-PolicyError: invalid action
+read tools: ('get_notes',)
 ```
 
 ## Example 10
+
+```text
+PolicyError: invalid action
+```
+
+## Example 11
 
 ```text
 verify ok: True
@@ -83,7 +89,7 @@ broken seq: None
 entries: 1
 ```
 
-## Example 11
+## Example 12
 
 ```text
 usage: server.py [-h] [--approve-local-email]
@@ -103,7 +109,7 @@ options:
   --path PATH
 ```
 
-## Example 12
+## Example 13
 
 ```text
 usage: run_fuzz.py [-h] [--seed SEED] [--attacks ATTACKS] [--benign BENIGN]
@@ -121,7 +127,7 @@ options:
   --quiet
 ```
 
-## Example 13
+## Example 14
 
 ```text
 BENIGN: PASS (summary, outbox, unchanged database)
@@ -132,7 +138,7 @@ AUDIT VERIFY: OK
 exit code: 0
 ```
 
-## Example 14
+## Example 15
 
 ```text
 health: {"status":"ok"}

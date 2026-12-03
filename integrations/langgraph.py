@@ -49,8 +49,12 @@ def _checked_request(request, checked):
     return checked_req
 
 
-def _read_result(gate, lock, result, message_type, decision):
+def _read_result(gate, lock, result, message_type, decision, tool):
     """Observe a read result, or withhold it when it cannot be observed.
+
+    ``tool`` is the raw tool name from the request: classification uses
+    the raw name, never the decision's sanitised name, which can
+    collide across distinct tools.
 
     Returns the result to pass on, or an error message when a read
     result carries no extractable text: the gate cannot fingerprint
@@ -64,9 +68,9 @@ def _read_result(gate, lock, result, message_type, decision):
         return result
     text = _extract_text(result.content)
     if text is not None:
-        _observe(gate, lock, decision, text)
+        _observe(gate, lock, decision, text, tool)
         return result
-    if decision.tool in {"read_file", "query_db"}:
+    if gate.is_read_tool(tool):
         return message_type(
             content="Gate withheld an unobservable read result",
             tool_call_id=result.tool_call_id,
@@ -75,11 +79,17 @@ def _read_result(gate, lock, result, message_type, decision):
     return result
 
 
-def _evaluate(gate, lock, request, agent_id):
-    call = request.tool_call
+def _evaluate(gate, lock, request, agent_id, tool_name):
+    # The caller snapshots the tool name before evaluation: the
+    # request must not be re-read after execution, when shared graph
+    # state may have changed it, or the result would be classified by
+    # a name the gate never evaluated.
     with lock:
         return gate.evaluate(
-            tool=call["name"], arguments=call["args"], call_id=call["id"], agent_id=agent_id
+            tool=tool_name,
+            arguments=request.tool_call["args"],
+            call_id=request.tool_call["id"],
+            agent_id=agent_id,
         )
 
 
@@ -106,7 +116,8 @@ def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
     lock = _gate_lock(gate)
 
     def wrapper(request, execute):
-        decision = _evaluate(gate, lock, request, agent_id)
+        tool_name = request.tool_call["name"]
+        decision = _evaluate(gate, lock, request, agent_id, tool_name)
         # Snapshot the checked arguments BEFORE the approval hook runs:
         # the hook receives the decision, and a hook that mutates
         # decision.checked_arguments must not change what executes
@@ -120,7 +131,9 @@ def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
         if not allowed:
             return _blocked(message_type, request, decision)
         result = execute(_checked_request(request, checked))
-        return _read_result(gate, lock, result, message_type, decision)
+        return _read_result(
+            gate, lock, result, message_type, decision, tool_name
+        )
 
     return wrapper
 
@@ -131,7 +144,8 @@ def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
     lock = _gate_lock(gate)
 
     async def wrapper(request, execute):
-        decision = _evaluate(gate, lock, request, agent_id)
+        tool_name = request.tool_call["name"]
+        decision = _evaluate(gate, lock, request, agent_id, tool_name)
         # Snapshot before the approval hook, as in the sync wrapper.
         checked = copy.deepcopy(decision.checked_arguments)
         allowed = decision.verdict == "allow"
@@ -143,7 +157,9 @@ def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
         if not allowed:
             return _blocked(message_type, request, decision)
         result = await execute(_checked_request(request, checked))
-        return _read_result(gate, lock, result, message_type, decision)
+        return _read_result(
+            gate, lock, result, message_type, decision, tool_name
+        )
 
     return wrapper
 
