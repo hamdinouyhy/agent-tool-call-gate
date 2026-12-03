@@ -481,6 +481,12 @@ class Gate:
         self._safe_tools = {
             name: _safe_name(name, self.policy) for name in self.policy.tools
         }
+        # Tools whose results the gate observes: the two built-ins plus
+        # any tool the policy declares in flow.read_tools. Raw names:
+        # _evaluate compares the call's own tool name against this set.
+        self._read_tools = frozenset({"read_file", "query_db"}) | frozenset(
+            self.policy.read_tools
+        )
         # The most recent agent id and its sanitised form. The common
         # case is one agent proposing call after call, so remembering
         # one id saves a redaction pass per evaluate. Only one raw id
@@ -493,6 +499,19 @@ class Gate:
         # and metrics_snapshot() on such a gate (or a fresh one) is zeros.
         self._metrics = Metrics() if metrics else None
         self._log_decisions = log_decisions
+
+    @property
+    def read_tools(self) -> frozenset[str]:
+        """Sanitised names of the tools whose results the gate observes.
+
+        The built-in read_file and query_db plus every tool declared in
+        the policy's flow.read_tools list. Integrations compare a
+        decision's (sanitised) tool name against this set, so a declared
+        read tool is auto-observed exactly like a built-in one.
+        """
+        return frozenset(
+            self._safe_tools.get(name, name) for name in self._read_tools
+        )
 
     def _read_source(self, tool: str, arguments: dict) -> str:
         if tool == "read_file":
@@ -514,6 +533,13 @@ class Gate:
                     self.policy,
                     max_length=8192,
                 )
+        elif tool in self.policy.read_tools:
+            # A declared read tool has no path or table to scope the
+            # source to, so the tool name itself is the source: every
+            # result from it is fingerprinted. The source must be
+            # non-empty, or observation_hashes stores nothing and the
+            # taint engine never engages for the tool.
+            return sanitise(tool + ":*", self.policy, max_length=8192)
         return ""
 
     def _remember_read(self, call_id: str, observation: _Read) -> None:
@@ -1020,7 +1046,7 @@ class Gate:
                 # cross-chunk stream buffer (K7). Denied and asked
                 # calls never reach this branch.
                 self._taint.note_outbound(flow_agent, call.tool, checked)
-            if call.tool in {"read_file", "query_db"}:
+            if call.tool in self._read_tools:
                 self._remember_read(
                     safe_id,
                     _Read(
@@ -1038,7 +1064,7 @@ class Gate:
                     safe_tool,
                     self._read_source(call.tool, checked),
                 )
-                if call.tool in {"read_file", "query_db"}
+                if call.tool in self._read_tools
                 else None
             )
             self._pending[safe_id] = _Pending(

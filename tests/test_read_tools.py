@@ -1,0 +1,156 @@
+"""Policy-declared read tools: a tool listed in flow.read_tools is
+observed exactly like read_file/query_db, so the taint engine engages
+for real tool names instead of only the two built-in ones."""
+
+import pytest
+from conftest import DEFAULT_POLICY
+from test_phase3 import observe
+from test_phase4_taint import ORIGINAL, write
+
+from agentgate import Gate, Policy, PolicyError
+
+SECRET_SENTENCE = ORIGINAL
+
+
+def _add_get_notes(policy, action="allow"):
+    policy.setdefault("flow", {})["read_tools"] = ["get_notes"]
+    policy["tools"]["get_notes"] = {
+        "action": action,
+        "description": "Fetch notes by topic.",
+        "cost": 0,
+        "sensitivity": 0,
+        "args_schema": {
+            "type": "object",
+            "properties": {"topic": {"type": "string"}},
+            "required": ["topic"],
+            "additionalProperties": False,
+        },
+    }
+
+
+def _read_notes(gate, agent="alice", call_id=None):
+    kwargs = {
+        "tool": "get_notes",
+        "arguments": {"topic": "quarterly"},
+        "agent_id": agent,
+    }
+    if call_id is not None:
+        kwargs["call_id"] = call_id
+    result = gate.evaluate(**kwargs)
+    assert result.verdict == "allow"
+    return result
+
+
+def test_policy_loads_declared_read_tools(policy_factory):
+    path = policy_factory(_add_get_notes)
+    policy = Policy.load(path)
+    assert policy.read_tools == ("get_notes",)
+
+
+def test_policy_read_tools_defaults_to_empty():
+    assert Policy.load(DEFAULT_POLICY).read_tools == ()
+
+
+def test_gate_read_tools_includes_builtins_and_declared(
+    tmp_path, policy_factory
+):
+    gate = Gate(policy_factory(_add_get_notes), tmp_path / "audit.db")
+    assert gate.read_tools == {"read_file", "query_db", "get_notes"}
+    gate.close()
+    default_gate = Gate(DEFAULT_POLICY, tmp_path / "default.db")
+    assert default_gate.read_tools == {"read_file", "query_db"}
+    default_gate.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda p: p["flow"].update(read_tools="get_notes"),
+        lambda p: p["flow"].update(read_tools=[1]),
+        lambda p: p["flow"].update(read_tools=[""]),
+        lambda p: p["flow"].update(read_tools=["x" * 257]),
+        lambda p: p["flow"].update(read_tools=["get_notes", "get_notes"]),
+        lambda p: p["flow"].update(read_tools=["no_such_tool"]),
+    ],
+)
+def test_policy_rejects_invalid_read_tools(policy_factory, change):
+    def combined(policy):
+        _add_get_notes(policy)
+        change(policy)
+
+    with pytest.raises(PolicyError):
+        Policy.load(policy_factory(combined))
+
+
+def test_declared_read_tool_is_observed_and_taints_later_write(
+    tmp_path, policy_factory
+):
+    gate = Gate(policy_factory(_add_get_notes), tmp_path / "audit.db")
+    read = _read_notes(gate)
+    gate.observe(read.call_id, SECRET_SENTENCE)
+    result = write(gate, SECRET_SENTENCE)
+    assert result.verdict == "deny"
+    assert result.reasons == ["tainted_content:arguments.content"]
+    gate.close()
+
+
+def test_declared_read_tool_source_is_tool_star(tmp_path, policy_factory):
+    gate = Gate(policy_factory(_add_get_notes), tmp_path / "audit.db")
+    read = _read_notes(gate)
+    gate.observe(read.call_id, SECRET_SENTENCE)
+    sources = {row[2] for row in gate.audit.taint_rows()}
+    assert sources == {"get_notes:*"}
+    gate.close()
+
+
+def test_unlisted_tool_is_not_observed(tmp_path, policy_factory):
+    gate = Gate(policy_factory(_add_get_notes), tmp_path / "audit.db")
+    result = gate.evaluate(
+        tool="list_tables", arguments={}, agent_id="alice"
+    )
+    assert result.verdict == "allow"
+    with pytest.raises(ValueError, match="not an allowed read"):
+        gate.observe(result.call_id, SECRET_SENTENCE)
+    gate.close()
+
+
+def test_default_policy_still_observes_only_builtins(tmp_path):
+    gate = Gate(DEFAULT_POLICY, tmp_path / "audit.db")
+    result = gate.evaluate(
+        tool="list_tables", arguments={}, agent_id="alice"
+    )
+    assert result.verdict == "allow"
+    with pytest.raises(ValueError, match="not an allowed read"):
+        gate.observe(result.call_id, SECRET_SENTENCE)
+    gate.close()
+
+
+def test_declared_read_tool_ask_then_resolve_is_observed(
+    tmp_path, policy_factory
+):
+    def ask_notes(policy):
+        _add_get_notes(policy, action="ask")
+
+    gate = Gate(policy_factory(ask_notes), tmp_path / "audit.db")
+    pending = gate.evaluate(
+        tool="get_notes",
+        arguments={"topic": "quarterly"},
+        agent_id="alice",
+    )
+    assert pending.verdict == "ask"
+    assert gate.resolve(pending.call_id, True, "human") == "allow"
+    gate.observe(pending.call_id, SECRET_SENTENCE)
+    result = write(gate, SECRET_SENTENCE)
+    assert result.verdict == "deny"
+    assert result.reasons == ["tainted_content:arguments.content"]
+    gate.close()
+
+
+def test_read_file_keeps_path_source_when_read_tools_declared(
+    tmp_path, policy_factory
+):
+    gate = Gate(policy_factory(_add_get_notes), tmp_path / "audit.db")
+    observe(gate)
+    sources = {row[2] for row in gate.audit.taint_rows()}
+    assert sources == {"read_file:/home/agent/private/source.txt"}
+    gate.close()
