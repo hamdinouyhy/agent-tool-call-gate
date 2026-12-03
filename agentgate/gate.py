@@ -15,8 +15,11 @@ from typing import Any
 
 from jsonschema import validators
 
+from . import tracing
 from .audit import AuditLog
+from .decision_log import emit_decision
 from .matching import has_pattern
+from .metrics import Metrics
 from .models import Decision, ToolCall
 from .normalize import (
     is_opaque,
@@ -247,11 +250,29 @@ def _raw_identity(value: Any, policy: Policy) -> str:
         return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
     cleaned = "".join(char for char in value if char.isprintable())
     if not cleaned:
-        return "invalid"
+        # An empty id stays the "invalid" sentinel (it cannot be looked
+        # up anyway). A control-character-only id is hashed on its raw
+        # value instead: every such id used to map to "invalid", so two
+        # different control-only ids shared one identity, the second
+        # read overwrote the first, and its observation failed
+        # (Phase 6 review, Codex finding 4). Hashing keeps them
+        # distinct and still resolvable: the decision carries the hash
+        # and lookups return a hash unchanged. The hash encodes with
+        # surrogatepass so an unencodable id (a lone surrogate) can
+        # never raise here: the call is denied as input_invalid by
+        # the validity check, and the identity only needs to be a
+        # safe string.
+        if not value:
+            return "invalid"
+        return "sha256:" + hashlib.sha256(
+            value.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
     if cleaned == "invalid":
         return "invalid"
     if cleaned != value:
-        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+        return "sha256:" + hashlib.sha256(
+            value.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
     # A printable id is sanitised once, not once for the raw id and once
     # again for the identical cleaned id: _safe_name runs the full
     # redaction pass, so the duplicate call paid for it twice per
@@ -415,7 +436,14 @@ class Gate:
     arguments only after an allow, or after a pending ask has been approved.
     """
 
-    def __init__(self, policy_path: str | Path, db_path: str | Path = "agentgate.db"):
+    def __init__(
+        self,
+        policy_path: str | Path,
+        db_path: str | Path = "agentgate.db",
+        *,
+        metrics: bool = True,
+        log_decisions: bool = True,
+    ):
         self.policy = Policy.load(policy_path)
         self._validators = {}
         for name, rule in self.policy.tools.items():
@@ -439,6 +467,32 @@ class Gate:
         self._taint = TaintStore(self.audit)
         self._allowed_reads: dict[str, _Read | None] = {}
         self._observed_reads: set[str] = set()
+        # Observability labels are policy-defined tool names only. A
+        # caller-chosen tool name is untrusted text: emitting it would
+        # leak it into metrics keys, log lines and span attributes, and
+        # distinct unknown names would grow the metric buckets without
+        # bound. The audit log keeps the exact sanitised name; the
+        # observability surface buckets everything else as unknown_tool.
+        # The sanitised form of each policy tool is computed once here:
+        # _safe_name runs a full redaction pass (about 43 us), and the
+        # same handful of tool names repeats on every evaluate. Unknown
+        # tool names are never cached: an attacker-chosen name is
+        # sanitised fresh each time.
+        self._safe_tools = {
+            name: _safe_name(name, self.policy) for name in self.policy.tools
+        }
+        # The most recent agent id and its sanitised form. The common
+        # case is one agent proposing call after call, so remembering
+        # one id saves a redaction pass per evaluate. Only one raw id
+        # is ever retained, and a different agent simply recomputes;
+        # the value dies with the gate (an instance attribute, not a
+        # process-wide cache).
+        self._last_agent: tuple[str, str] | None = None
+        # Observability is observation only: it never changes a verdict.
+        # metrics=False keeps a gate working with no recording at all,
+        # and metrics_snapshot() on such a gate (or a fresh one) is zeros.
+        self._metrics = Metrics() if metrics else None
+        self._log_decisions = log_decisions
 
     def _read_source(self, tool: str, arguments: dict) -> str:
         if tool == "read_file":
@@ -531,7 +585,143 @@ class Gate:
             return "budget:max_cost"
         return None
 
+    def _safe_agent(self, agent_id: Any) -> str:
+        """Sanitised agent id, remembering only the most recent one.
+
+        The common case is one agent proposing call after call; a
+        different agent recomputes and replaces the remembered pair.
+        """
+        last = self._last_agent
+        if last is not None and type(agent_id) is str and agent_id == last[0]:
+            return last[1]
+        safe = _safe_name(agent_id, self.policy)
+        # Cache only a bounded id that sanitises to itself. An overlong
+        # id (rejected as input_invalid) or a credential-shaped id must
+        # never be retained: the raw value would sit in memory until
+        # another agent proposes, and past close() (Phase 6 review,
+        # Codex finding 8). A normal id is unaffected.
+        if (
+            type(agent_id) is str
+            and 0 < len(agent_id) <= 256
+            and safe == agent_id
+        ):
+            self._last_agent = (agent_id, safe)
+        return safe
+
+    def _safe_tool(self, tool: Any) -> str:
+        """Sanitised tool name: policy tools from the precomputed map,
+        anything else sanitised fresh (never cached)."""
+        if type(tool) is str:
+            safe = self._safe_tools.get(tool)
+            if safe is not None:
+                return safe
+        return _safe_name(tool, self.policy)
+
+    def metrics_snapshot(self) -> dict:
+        """Counts (allow/deny/ask per tool) and latency percentiles.
+
+        A fresh gate, or a gate built with ``metrics=False``, returns
+        zeros: ``{"total": 0, "by_tool": {}, "latency_ms": {...}}``.
+        """
+        if self._metrics is None:
+            return Metrics().snapshot()
+        return self._metrics.snapshot()
+
+    def metrics_text(self) -> str:
+        """Plain-text rendering of :meth:`metrics_snapshot`."""
+        if self._metrics is None:
+            return Metrics().render_text()
+        return self._metrics.render_text()
+
     def evaluate(
+        self,
+        call: ToolCall | None = None,
+        *,
+        tool: str | None = None,
+        arguments: dict | None = None,
+        call_id: str | None = None,
+        agent_id: str | None = None,
+        timestamp: float | None = None,
+    ) -> Decision:
+        """Evaluate a call and observe the decision.
+
+        The verdict comes entirely from the base :meth:`_evaluate`
+        implementation, invoked explicitly so a subclass helper of the
+        same name cannot hijack it; this wrapper only observes the
+        decision. It records the metrics sample, emits the JSON
+        decision log line, and fills the optional OTel span. None of
+        that can change the verdict, and an observer failure (a
+        raising log handler, a broken tracer) never breaks evaluation:
+        the decision is returned anyway. A raised error (bad input,
+        duplicate id, audit failure) produces no decision, so nothing
+        is recorded for it.
+
+        ``latency_ms`` is core evaluation time: it excludes the
+        observers' own time (the log handler, the span) and the tracer
+        startup, so it stays comparable regardless of the logging sink
+        or tracer. The OTel span's own duration covers the full call
+        including the observers.
+
+        The metric label is decided from the raw tool name, not from
+        the sanitised decision tool: an unknown tool literally named
+        like a policy tool's sanitised form (for example
+        ``[REDACTED:aws_access_key]``) must land in ``unknown_tool``,
+        not in that policy tool's bucket (Phase 6 review, Codex
+        finding 11).
+        """
+        # The raw name is what _evaluate resolves against the policy;
+        # it is only used for the label after _evaluate succeeds.
+        raw_tool = call.tool if call is not None else tool
+        with tracing.decision_span() as span:
+            # The timer starts immediately before _evaluate, after span
+            # entry, so a slow tracer startup is not counted as core
+            # latency (Phase 6 review, Codex finding 7).
+            start = time.perf_counter()
+            decision = Gate._evaluate(
+                self,
+                call,
+                tool=tool,
+                arguments=arguments,
+                call_id=call_id,
+                agent_id=agent_id,
+                timestamp=timestamp,
+            )
+            latency_ms = (time.perf_counter() - start) * 1000
+            tool_label = (
+                self._safe_tools.get(raw_tool, "unknown_tool")
+                if isinstance(raw_tool, str)
+                else "unknown_tool"
+            )
+            try:
+                if self._metrics is not None:
+                    self._metrics.record(tool_label, decision.verdict, latency_ms)
+                if self._log_decisions:
+                    emit_decision(
+                        verdict=decision.verdict,
+                        tool=tool_label,
+                        reasons=decision.reasons,
+                        latency_ms=latency_ms,
+                        call_id=decision.call_id,
+                        risk_score=decision.risk_score,
+                    )
+                tracing.set_span_attributes(
+                    span,
+                    verdict=decision.verdict,
+                    tool=tool_label,
+                    latency_ms=latency_ms,
+                    risk_score=decision.risk_score,
+                )
+            except Exception:  # noqa: BLE001, S110
+                # Deliberate: observability is observation only. A
+                # failing metrics collector, log handler or tracer must
+                # never turn a decided call into an exception for the
+                # caller: the audit entry is already committed and the
+                # decision stands. The failure is swallowed, not
+                # retried. (Codex fix-round review, finding 4.)
+                pass
+        return decision
+
+    def _evaluate(
         self,
         call: ToolCall | None = None,
         *,
@@ -591,8 +781,8 @@ class Gate:
             legacy = _legacy_credential_name(call.call_id, self.policy)
             if legacy is not None and legacy in self._seen_at_start:
                 raise ValueError("duplicate call id")
-        safe_agent = _safe_name(call.agent_id, self.policy)
-        safe_tool = _safe_name(call.tool, self.policy)
+        safe_agent = self._safe_agent(call.agent_id)
+        safe_tool = self._safe_tool(call.tool)
         snapshot = {"calls_used": self._calls_used, "cost_used": self._cost_used}
         checked = checked if valid else {}
         risk = score(call, self.policy) if valid else 0
@@ -614,7 +804,7 @@ class Gate:
             )
             verdict = "deny"
         elif rule.action == "deny":
-            verdict, reason = "deny", f"rule_deny:{_safe_component(call.tool)}"
+            verdict, reason = "deny", f"rule_deny:{safe_tool}"
         else:
             error = next(self._validators[call.tool].iter_errors(call.arguments), None)
             if error:
@@ -707,8 +897,31 @@ class Gate:
                             not in {t.casefold() for t in self.policy.restricted_tables}
                         )
                     )
+                    # Reason field names come from the schema only, like
+                    # the credential check: an undeclared (caller-chosen)
+                    # argument key is the fixed token "field", so a
+                    # caller key that is itself sensitive text (a phone
+                    # number used as a key) never reaches a reason code,
+                    # the audit log, or a decision log line. A declared
+                    # field is used only if it sanitises to itself: a
+                    # schema field whose name itself matches a credential
+                    # or PII pattern (a phone-number field name) also
+                    # falls back to "field" (Phase 6 review, Codex
+                    # finding 6).
+                    schema_props = (
+                        rule.args_schema.get("properties", {})
+                        if isinstance(rule.args_schema, Mapping)
+                        else {}
+                    )
+                    taint_field = tainted_keys[0] if tainted_keys else ""
                     taint_reason = (
-                        f"tainted_content:arguments.{_safe_component(tainted_keys[0])}"
+                        "tainted_content:arguments."
+                        + (
+                            _safe_component(taint_field)
+                            if taint_field in schema_props
+                            and _safe_name(taint_field, self.policy) == taint_field
+                            else "field"
+                        )
                         if tainted_keys
                         else None
                     )
@@ -735,7 +948,7 @@ class Gate:
                     ):
                         verdict, reason = (
                             "ask",
-                            f"ask_rule:{_safe_component(call.tool)}",
+                            f"ask_rule:{safe_tool}",
                         )
                     elif risk >= self.policy.ask_threshold:
                         verdict, reason = "ask", "score_threshold"
@@ -908,3 +1121,7 @@ class Gate:
         # never into a wrong result.
         scan_variants.cache_clear()
         has_pattern.cache_clear()
+        # The most-recent-agent cache is instance state, not a
+        # process-wide cache, but it can still hold a raw agent id, so
+        # it is cleared here too (Phase 6 review, Codex finding 8).
+        self._last_agent = None

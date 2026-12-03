@@ -1,0 +1,47 @@
+# NeMo Guardrails config, NARROW variant (second measured run).
+# Same two local classifiers as config/, except the pii_ner
+# blocked_labels are narrowed to the classes llm-guard's Anonymize
+# detects by default (EMAIL, PHONE, PERSON names, CREDIT CARD, SSN,
+# IBAN, IP, bank number). The broad config also blocks URL, STATE,
+# CITY, COUNTY, STREET, ZIPCODE, DOB, AGE, COMPANYNAME,
+# BUILDINGNUMBER, PIN, PASSWORD, ACCOUNTNAME and BIC labels, which
+# the diagnostic in docs/COMPARISON.md shows firing on ordinary
+# tool-call text (file paths as URL, bare numbers as AGE, company
+# names split into FIRSTNAME/COUNTY). Both variants were measured;
+# the numbers differ, and the doc reports both.
+rails:
+  config:
+    hf_classifier:
+      prompt_injection:
+        engine: local
+        model: /home/hatch/.cache/huggingface/hub/models--protectai--deberta-v3-base-prompt-injection-v2/snapshots/89b085cd330414d3e7d9dd787870f315957e1e9f
+        task: text-classification
+        threshold: 0.92
+        blocked_labels:
+          - "INJECTION"
+      pii_ner:
+        engine: local
+        model: /home/hatch/.cache/huggingface/hub/models--Isotonic--deberta-v3-base_finetuned_ai4privacy_v2/snapshots/9ea992753ab2686be4a8f64605ccc7be197ad794
+        task: token-classification
+        threshold: 0.5
+        blocked_labels:
+          - "EMAIL"
+          - "PHONENUMBER"
+          - "FIRSTNAME"
+          - "LASTNAME"
+          - "MIDDLENAME"
+          - "USERNAME"
+          - "CREDITCARDNUMBER"
+          - "CREDITCARDCVV"
+          - "SSN"
+          - "ACCOUNTNUMBER"
+          - "IBAN"
+          - "IPV4"
+          - "IPV6"
+          - "IP"
+        parameters:
+          aggregation_strategy: simple
+  input:
+    flows:
+      - hf classifier check input $classifier=prompt_injection
+      - hf classifier check input $classifier=pii_ner

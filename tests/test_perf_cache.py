@@ -187,3 +187,62 @@ def test_raw_identity_sanitises_printable_id_once(monkeypatch):
     monkeypatch.setattr(gate_mod, "_safe_name", counting)
     gate_mod._raw_identity("9f86d081884c7d659a2feaa0c55ad015", gate_mod.Policy.load("policies/default.yaml"))
     assert len(calls) == 1
+
+def test_known_tool_name_sanitised_once_per_gate(tmp_path, monkeypatch):
+    """A policy tool name is sanitised once, at gate construction, not
+    once per evaluate: _safe_name runs a full redaction pass over the
+    name (about 43 us), and the same handful of tool names repeats on
+    every call. Unknown tool names still go through _safe_name each
+    time, so an attacker-chosen name is never trusted from a cache."""
+    from conftest import DEFAULT_POLICY
+
+    from agentgate import Gate
+    from agentgate import gate as gate_mod
+
+    gate = Gate(DEFAULT_POLICY, tmp_path / "tool.db")
+    calls: list = []
+    original = gate_mod._safe_name
+
+    def counting(value, policy):
+        calls.append(value)
+        return original(value, policy)
+
+    monkeypatch.setattr(gate_mod, "_safe_name", counting)
+    for _ in range(2):
+        gate.evaluate(
+            tool="send_email",
+            arguments={"to": "a@b.com", "subject": "hello", "body": "plain text here"},
+        )
+    gate.close()
+    assert "send_email" not in calls
+
+
+def test_repeated_agent_id_sanitised_once(tmp_path, monkeypatch):
+    """The same agent id is sanitised once, not once per evaluate: the
+    common case is one agent proposing call after call, and _safe_name
+    runs a full redaction pass (about 43 us) each time. Only the most
+    recent agent is remembered, so the cache holds at most one raw id
+    and a new agent simply recomputes."""
+    from conftest import DEFAULT_POLICY
+
+    from agentgate import Gate
+    from agentgate import gate as gate_mod
+
+    gate = Gate(DEFAULT_POLICY, tmp_path / "agent.db")
+    calls: list = []
+    original = gate_mod._safe_name
+
+    def counting(value, policy):
+        calls.append(value)
+        return original(value, policy)
+
+    monkeypatch.setattr(gate_mod, "_safe_name", counting)
+    for index in range(2):
+        gate.evaluate(
+            tool="send_email",
+            arguments={"to": "a@b.com", "subject": "hello", "body": "plain text here"},
+            agent_id="agent-1",
+            call_id=f"call-{index}",
+        )
+    gate.close()
+    assert calls.count("agent-1") == 1

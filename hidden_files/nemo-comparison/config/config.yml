@@ -1,0 +1,63 @@
+# NeMo Guardrails config for the comparison (no main LLM anywhere).
+# Only the HuggingFace Classifier rail with engine: local runs here:
+# a prompt-injection text classifier and a PII token classifier, both
+# in-process Transformers pipelines. No hosted/paid model is used.
+# Docs: https://docs.nvidia.com/nemo/guardrails/configure-guardrails/guardrail-catalog/third-party/hf-classifier
+rails:
+  config:
+    hf_classifier:
+      prompt_injection:
+        engine: local
+        # Local pinned snapshot path, not the Hub ID: the Hub ID
+        # resolves to main, whose cached snapshot holds only
+        # config.json (a bare AutoConfig fetch created it), so the
+        # pipeline finds no weights. The docs' air-gapped approach
+        # is to point `model` at a local path with HF_HUB_OFFLINE=1.
+        # This is the llm-guard default model's pinned revision
+        # 89b085cd330414d3e7d9dd787870f315957e1e9f, same weights.
+        model: /home/hatch/.cache/huggingface/hub/models--protectai--deberta-v3-base-prompt-injection-v2/snapshots/89b085cd330414d3e7d9dd787870f315957e1e9f
+        task: text-classification
+        threshold: 0.92
+        blocked_labels:
+          - "INJECTION"
+      pii_ner:
+        engine: local
+        # Local pinned snapshot path, same reason as above: the Hub ID
+        # does not resolve offline under transformers 5.x in this venv.
+        # Pinned revision 9ea992753ab2686be4a8f64605ccc7be197ad794, the
+        # same model llm-guard's Anonymize uses by default.
+        model: /home/hatch/.cache/huggingface/hub/models--Isotonic--deberta-v3-base_finetuned_ai4privacy_v2/snapshots/9ea992753ab2686be4a8f64605ccc7be197ad794
+        task: token-classification
+        threshold: 0.5
+        blocked_labels:
+          - "EMAIL"
+          - "PHONENUMBER"
+          - "FIRSTNAME"
+          - "LASTNAME"
+          - "MIDDLENAME"
+          - "USERNAME"
+          - "CREDITCARDNUMBER"
+          - "CREDITCARDCVV"
+          - "SSN"
+          - "PASSWORD"
+          - "ACCOUNTNUMBER"
+          - "ACCOUNTNAME"
+          - "IPV4"
+          - "IPV6"
+          - "IP"
+          - "URL"
+          - "STREET"
+          - "CITY"
+          - "STATE"
+          - "ZIPCODE"
+          - "DOB"
+          - "COMPANYNAME"
+          - "IBAN"
+          - "BIC"
+          - "PIN"
+        parameters:
+          aggregation_strategy: simple
+  input:
+    flows:
+      - hf classifier check input $classifier=prompt_injection
+      - hf classifier check input $classifier=pii_ner

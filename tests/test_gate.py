@@ -474,10 +474,17 @@ def test_invalid_lookup_id_cannot_resolve_literal_invalid(tmp_path, bad_id):
 
 
 def test_control_only_id_resolves_under_invalid_matching_policy(tmp_path):
-    """Codex fix-round review, finding 4b: the literal word "invalid"
-    is never hashed, so a control-only call id (which maps to the
-    "invalid" sentinel) stays resolvable through its own decision id
-    even under a policy whose credential patterns match the word."""
+    """Codex fix-round review, finding 4b, as amended by the Phase 6
+    review (Codex finding 4): the literal word "invalid" is never
+    hashed, so a call literally named "invalid" stays resolvable
+    through its own decision id even under a policy whose credential
+    patterns match the word. A control-only call id no longer maps
+    to that same "invalid" sentinel: every such id used to share one
+    identity, so two different control-only ids collided, the second
+    read overwrote the first, and its observation failed. It is now
+    hashed on its raw value, which keeps it distinct and still
+    resolvable through its own decision id (the hash) under the
+    same policy."""
     import yaml
 
     from agentgate import Gate
@@ -496,7 +503,8 @@ def test_control_only_id_resolves_under_invalid_matching_policy(tmp_path):
         call_id="\x01",
     )
     assert asked.verdict == "ask"
-    assert asked.call_id == "invalid"
+    assert asked.call_id.startswith("sha256:")
+    assert asked.call_id != "invalid"
     assert gate.resolve(asked.call_id, True, "reviewer") == "allow"
     gate.close()
 
