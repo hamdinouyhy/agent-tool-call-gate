@@ -33,17 +33,42 @@ def decision_span() -> Iterator[Any]:
     is unavailable. Exceptions propagate and are NOT recorded on the
     span: exception text can carry caller data (an argument value in a
     ``ValueError`` message, a handler error), and a failed call has no
-    decision to report, so the span ends unattributed instead."""
+    decision to report, so the span ends unattributed instead.
+
+    A broken tracer must never break evaluation (Phase 6 review, Codex
+    finding 7): span entry and span exit are both guarded, so an
+    exception from ``get_tracer``/``start_as_current_span`` or from
+    span teardown is swallowed and the caller gets ``None`` as the
+    span. Core exceptions still propagate unchanged.
+    """
     if _trace is None:
         yield None
         return
-    tracer = _trace.get_tracer("agentgate")
-    with tracer.start_as_current_span(
-        "agentgate.evaluate",
-        record_exception=False,
-        set_status_on_exception=False,
-    ) as span:
+    span = None
+    entered = None
+    try:
+        tracer = _trace.get_tracer("agentgate")
+        entered = tracer.start_as_current_span(
+            "agentgate.evaluate",
+            record_exception=False,
+            set_status_on_exception=False,
+        )
+        span = entered.__enter__()
+    except Exception:  # noqa: BLE001
+        # Deliberate: observability is observation only. A tracer that
+        # fails on setup must not stop the gate deciding.
+        span = None
+        entered = None
+    try:
         yield span
+    finally:
+        if entered is not None:
+            try:
+                entered.__exit__(None, None, None)
+            except Exception:  # noqa: BLE001, S110
+                # Deliberate: a teardown failure must not escape after
+                # the audit row and metric are recorded.
+                pass
 
 
 def set_span_attributes(

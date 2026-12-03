@@ -740,3 +740,345 @@ Gemini otherwise approved the architecture: builder purity, tuple
 immutability, boundary consistency (both paths run identical logic),
 _raw_identity equivalence, non-vacuous tests, no new fail-open /
 ReDoS / unbounded-work path, lru_cache thread-safe under the GIL.
+
+## Phase 6 review (3 Dec 2026, Codex + Gemini on the Phase 6 diff only)
+
+Scope: the Phase 6 diff on branch `feat/phase-6-next-level`, base
+`af906df` (merged Phase 5 + CI latency fix) to HEAD `ba67280`:
+observability (item 1), speed (item 2, safe-name caching only),
+proof docs + OSS-Fuzz prep (item 3, no code), integrations (item 4),
+community docs (item 5, no code). Review date: 3 Dec 2026. Cost: $0
+(Codex via the Azure free key, Gemini 3.5 Flash Lite via the free API).
+
+Method: same as above. Every finding was probed live against the
+current code before any fix (probe script
+`hidden_files/probe-phase6-codex.py`, run before and after the fixes).
+Only probe-confirmed real bugs were fixed, fail-first: the failing
+test was written first (all 33 tests in `tests/test_phase6_review.py`
+were run on the unfixed code: 25 failed, 7 passed, 1 skipped), then
+the fix was made and the tests seen to pass. Frozen `eval/` was not
+touched. No existing benchmark or fuzz case or expected outcome was
+edited. One pinned test was rewritten to new semantics, not weakened:
+`test_control_only_id_resolves_under_invalid_matching_policy` (see F4
+below); its old expectation (a control-only id maps to `"invalid"`)
+was the bug, and the new test asserts the same safety rule (the call
+stays resolvable through its own decision id) more strongly, with
+distinct identities. No other test expectation was changed.
+
+### Reviewer verdicts
+
+- **Codex** (gpt-6.1-terra, reasoning effort xhigh, read-only
+  sandbox, own live probes): **NOT READY.** 11 findings: 5 blocker
+  (F1-F5), 5 major (F6-F10), 1 minor (F11). Full log:
+  `hidden_files/reviews-phase6-codex.log`; prompt:
+  `hidden_files/codex-phase6-prompt.txt`.
+- **Gemini** (gemini-3.5-flash-lite only, REST `generateContent`,
+  thinking budget 16384, maxOutputTokens 16384): **APPROVE.** 1
+  finding, MINOR/info (G1 below, refuted, no change). Saved:
+  `hidden_files/reviews-phase6-gemini.txt` (raw JSON in
+  `.json`); script `hidden_files/gemini_phase6_review.py`.
+
+### Disposition summary
+
+12 findings in total (11 Codex + 1 Gemini). 10 confirmed and fixed
+(F1a, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11 — eleven Codex
+findings, of which F1 splits into a fixed LangGraph half and a
+documented LangChain limit). 1 confirmed as a framework limit, not
+an adapter defect, and documented with a characterisation test (F1b).
+1 refuted with live probe evidence (G1). No re-review was run after
+the fixes; the fixes are small, covered by the 33 new tests, and the
+probe script flips from CONFIRMED to REFUTED for every fixed
+finding (parent to judge whether a re-review is owed).
+
+### Findings
+
+#### F1 (Codex, blocker): an approval hook can change the arguments after evaluation
+
+- **Confirmed, split disposition.** (a) LangGraph: the hook receives
+  the decision and mutates `decision.checked_arguments`; the wrapper
+  then executes the mutated body (probe: ordinary body replaced with
+  an AKIA key, executed; a fresh evaluation of the executed args
+  denies). (b) LangChain: the hook mutates the caller's own argument
+  dict passed to `invoke()`; the tool executes the mutated body
+  (same probe shape, same result).
+- **Fix (a).** The LangGraph wrappers (sync and async) snapshot the
+  checked arguments with a deep copy BEFORE the approval hook runs,
+  and execute the snapshot. The hook can no longer change what
+  executes, in either wrapper. Tests:
+  `test_langgraph_hook_cannot_mutate_checked_arguments`,
+  `test_langgraph_async_hook_cannot_mutate_checked_arguments`.
+- **Documented, not code-fixed (b).** A LangChain callback cannot
+  substitute inputs: the framework gives it no way to replace the
+  tool's arguments, so the tool always runs with the arguments the
+  caller passed. The mutation vector there is the app's own hook
+  mutating the app's own dict; no adapter code can prevent that, and
+  the gate's contract (ARCHITECTURE.md) already states that the
+  caller must execute exactly the arguments that were checked and
+  that executing different arguments is a caller bug, not a gate
+  decision. `docs/INTEGRATIONS.md` now states the limit explicitly,
+  and `test_langchain_hook_mutating_caller_args_is_caller_responsibility`
+  pins it as a characterisation test (it documents the limit; it
+  passes before and after, by design).
+
+#### F2 (Codex, blocker): a LangChain string input is evaluated as `{}`
+
+- **Confirmed.** With an optional-path policy, `read_file.invoke(
+  "/home/agent/private/brief")` was evaluated with `{}` (which
+  allows) while the tool received the private path. With the default
+  policy `{}` denies on schema, so the gap only shows when the path
+  is optional; the probe used that policy. The handler also could
+  not map the string to an argument name: `serialized` carries only
+  name and description, no schema (probed), so no mapping exists.
+- **Fix.** A non-dict input is now failed closed: the handler
+  evaluates `{}` so the audit log records the block, then raises
+  `GateBlockedError` (with a deny decision describing the
+  unparseable input when the `{}` evaluation did not itself deny).
+  The tool never executes. Test:
+  `test_langchain_string_input_is_blocked`.
+
+#### F3 (Codex, blocker): read results in content blocks are not observed
+
+- **Confirmed.** A LangGraph `ToolMessage` whose content is a list
+  of text blocks was not observed (probe: `observed 0`, the write
+  of the private result succeeded). A LangChain `ToolMessage`
+  output (tool-call input shape) was not observed either (same
+  probe shape, same result).
+- **Fix.** Both adapters extract text from a plain string result
+  and from `{"type": "text", "text": ...}` content blocks via the
+  shared `_extract_text` helper. A LangGraph read result with no
+  extractable text (image-only blocks) is now withheld: the wrapper
+  returns an error instead of the result, because handing it to the
+  agent would silently drop the taint a later write depends on. A
+  LangChain result with no extractable text cannot be withheld (a
+  callback cannot replace the result), so it is returned unobserved;
+  that residual is documented in `docs/INTEGRATIONS.md`. A
+  non-message result (for example a LangGraph `Command`) is passed
+  through unobserved in both adapters, also documented. Tests:
+  `test_langgraph_list_text_blocks_are_observed`,
+  `test_langchain_toolmessage_output_is_observed`,
+  `test_langgraph_non_text_read_result_is_withheld`.
+
+#### F4 (Codex, blocker): control-only call ids collide and the failure is swallowed
+
+- **Confirmed.** Two restricted reads with ids `"\x01"` and
+  `"\x02"` both mapped to the `"invalid"` identity; the second read
+  overwrote the first in `_allowed_reads`, its observation raised
+  `ValueError`, the adapter swallowed it, and the write of its
+  result succeeded (probe: `observed 1`, write `success`).
+- **Fix (root cause, in the core).** `_raw_identity` now hashes a
+  control-character-only id on its raw value instead of mapping it
+  to `"invalid"`, so distinct ids get distinct identities and both
+  observations land (probe after the fix: `observed 2`, write
+  denied). The literal word `"invalid"` still returns as-is, so a
+  call literally named `"invalid"` stays resolvable under a policy
+  whose patterns match the word; an empty id still maps to
+  `"invalid"`. The hash encodes with `surrogatepass`, so an
+  unencodable id (a lone surrogate) can never raise inside
+  `_raw_identity` — that also fixed a crash the old code had for
+  `"\ud800"`-style ids, caught by the existing
+  `test_unencodable_metadata_and_unrepresentable_timestamp_deny`
+  test. The `_observe` swallow is kept: with distinct identities
+  the remaining failure modes for a just-evaluated read are nil
+  (a stale or duplicate read, whose taint is already recorded).
+  The one pinned test asserting the old mapping,
+  `test_control_only_id_resolves_under_invalid_matching_policy`,
+  was rewritten to the new semantics (the old expectation was the
+  bug; the test still asserts the same rule, resolvability through
+  the call's own decision id, now via its hash). Tests:
+  `test_control_char_call_ids_stay_distinct`,
+  `test_control_char_read_ids_observe_separately`.
+
+#### F5 (Codex, blocker): a truthy non-bool approval approves
+
+- **Confirmed.** `on_ask=lambda d: {"approved": False}` approved
+  and executed an email in the sync LangGraph wrapper, the async
+  wrapper, and the LangChain callback (probes: sync/async executed,
+  callback sent). `bool()` accepts any truthy value.
+- **Fix.** The new `_approved` helper (in `integrations/langgraph.py`,
+  used by both wrappers and the callback) accepts only `True` or a
+  non-empty approver string, matching the documented contract in
+  `docs/INTEGRATIONS.md`. A dict, `1`, `0`, `""`, `[]` and `["x"]`
+  are all rejected; `True` and `"waseem"` still approve. Tests:
+  `test_truthy_non_bool_approval_is_rejected` (parametrised),
+  `test_truthy_non_bool_async_approval_is_rejected`,
+  `test_true_and_approver_name_still_approve`,
+  `test_truthy_non_bool_approval_is_rejected_by_callback`.
+
+#### F6 (Codex, major): policy-derived text reaches decision-log reasons
+
+- **Confirmed, two vectors.** (a) A policy tool named as an AKIA
+  key produced the log reason `rule_deny:<key>`: the reason used
+  `_safe_component(call.tool)`, which passes alphanumerics through
+  unchanged, while the audit tool column already used the sanitised
+  name. (b) A schema-declared field named as a phone number
+  (`"15551234567"`) appeared in a taint reason
+  (`tainted_content:arguments.15551234567`). No caller vector
+  exists: a caller-chosen credential-shaped tool name denies as
+  `unknown_tool` (probed), and undeclared caller keys already fell
+  back to `"field"` in Phase 6.
+- **Fix.** `rule_deny` and `ask_rule` reasons now use the already
+  computed sanitised tool name (`safe_tool`) instead of
+  `_safe_component(call.tool)`; for every normal tool the two are
+  identical, so no pinned reason changes. The taint reason uses a
+  declared field name only if it sanitises to itself; a declared
+  name matching a credential or PII pattern falls back to `"field"`.
+  The schema/allowlist reason components that remain can still
+  carry operator-chosen identifiers, but those come from the
+  operator's own policy file (the same trust class as the regex
+  patterns), not from caller text. Tests:
+  `test_decision_log_hides_credential_shaped_tool_name`,
+  `test_taint_reason_hides_phone_named_declared_field`,
+  `test_rule_deny_reason_unchanged_for_normal_tools`.
+
+#### F7 (Codex, major): a broken tracer breaks evaluation and pollutes latency
+
+- **Confirmed.** A tracer whose `get_tracer` raises stopped
+  evaluation entirely (probe: `RuntimeError: trace setup failed`,
+  0 audit rows); a tracer whose span teardown raises escaped after
+  the audit row and metric were recorded (`RuntimeError: trace
+  export failed`, 1 row, metric 1). A 150 ms tracer startup was
+  counted as core latency (probe: recorded p50 151.1 ms).
+- **Fix.** `decision_span` in `agentgate/tracing.py` now guards
+  both span entry and span exit: a tracer failure yields `None`
+  as the span and evaluation proceeds, while core exceptions still
+  propagate unchanged. The `evaluate()` wrapper starts its timer
+  immediately before `_evaluate` (after span entry), so tracer
+  startup is excluded from `latency_ms`. `docs/OBSERVABILITY.md`
+  records both. Tests:
+  `test_broken_tracer_cannot_break_evaluation`,
+  `test_tracer_startup_not_counted_as_core_latency`.
+
+#### F8 (Codex, major): the agent cache retains secrets and oversize ids
+
+- **Confirmed.** A 10 MB agent id was retained in `_last_agent`
+  after a rejected (`input_invalid`) evaluation; a credential-shaped
+  agent id was cached and still retained after `close()`.
+- **Fix.** `_safe_agent` caches only a bounded id (non-empty,
+  at most 256 chars) that sanitises to itself, so an overlong id
+  or a credential-shaped id is never retained; normal ids are still
+  cached. `Gate.close()` now clears `_last_agent` alongside the
+  memoisation caches. Tests:
+  `test_oversize_agent_id_is_not_retained`,
+  `test_credential_shaped_agent_id_is_not_retained`,
+  `test_normal_agent_id_is_still_cached_and_cleared_on_close`.
+
+#### F9 (Codex, major): the callback retains raw credentials and leaks reads
+
+- **Confirmed.** Four denied calls left four decisions whose
+  `checked_arguments` still held the raw credential body; the list
+  is unbounded. The pending-read leak was also reproduced, but only
+  on a narrow path: the tool body fails AND a sibling callback
+  fails in `on_tool_start`, so LangChain never dispatches
+  `on_tool_error` to this handler (probe: 1 stale entry). The
+  leak did not reproduce in any other callback ordering (four
+  orderings probed: all clean).
+- **Fix.** Retained decisions are now redacted copies
+  (`checked_arguments` replaced by `redacted_arguments`) and the
+  list is capped at 256 entries (oldest dropped). Pending reads
+  are capped at 1024 entries (oldest dropped); the cap is only
+  reachable on the double-failure path above, and dropping an entry
+  then loses that read's taint, which is the documented price of
+  the bound. `docs/INTEGRATIONS.md` records both bounds. Tests:
+  `test_callback_decisions_do_not_retain_raw_arguments`,
+  `test_callback_pending_reads_are_bounded` (cap monkeypatched to
+  2, three leaked runs, length stays bounded).
+
+#### F10 (Codex, major): the wheel does not ship the integrations package
+
+- **Confirmed.** `setuptools.find_packages(include=["agentgate*"])`
+  returns only `['agentgate']` (verified with system setuptools
+  68.1.2). CI never caught it because it runs pytest from the
+  checkout root instead of installing the package.
+- **Fix.** `pyproject.toml` now includes `["agentgate*",
+  "integrations*"]`; the same setuptools check now returns
+  `['agentgate', 'integrations']`. Test:
+  `test_find_packages_includes_integrations` (guards the config
+  with setuptools' own fnmatch rule so it runs without setuptools
+  installed). Follow-up, not fixed here: CI lint runs
+  `ruff check agentgate tests fuzz` and does not cover
+  `integrations` either; adding it is a one-word CI change for the
+  parent to approve.
+
+#### F11 (Codex, minor): an unknown tool shares a policy tool's metric label
+
+- **Confirmed.** With a policy tool named as an AKIA key, an
+  unknown tool literally named `"[REDACTED:aws_access_key]"` landed
+  in the same metrics bucket: the wrapper checked the sanitised
+  decision tool against the sanitised policy names.
+- **Fix.** The label is now decided from the raw tool name via the
+  precomputed `_safe_tools` map (policy tools get their sanitised
+  label, everything else gets `unknown_tool`); the now-unused
+  `_safe_tool_names` set was removed. Test:
+  `test_unknown_tool_does_not_share_policy_tool_metric_label`.
+
+#### G1 (Gemini, MINOR/info): `datetime.UTC` needs Python 3.11+
+
+- **Refuted, no change.** `pyproject.toml` declares
+  `requires-python = ">=3.12"` and the README badges Python 3.12,
+  so `from datetime import UTC` is within the supported range.
+  Gemini otherwise approved all five areas (observability labels,
+  wrapper error handling, safe-name caching, taint reason
+  refinement, integrations, memory/concurrency bounds).
+
+### Post-fix verification
+
+- Probe script re-run (`hidden_files/probe-phase6-codex.py`):
+  every fixed finding flips from CONFIRMED to REFUTED (P1a, P3a,
+  P4, P6a, P7a, P7b, P8, P9, P11); P2, P3b and P5 now raise the
+  intended `GateBlockedError` / `GateApprovalRequiredError`
+  instead of executing; P10 now discovers `['agentgate',
+  'integrations']` via real setuptools. P1b stays CONFIRMED by
+  design (the documented LangChain limit above).
+- New tests: 33 passed in `tests/test_phase6_review.py` (plus the
+  rewritten control-only identity test in `tests/test_gate.py`).
+- Full-suite, benchmark, determinism and demo/MCP numbers for this
+  round are in `docs/phase5-parent-verification.md` (Phase 6
+  re-verification section).
+
+### Files changed by this review
+
+- `agentgate/gate.py`: `_raw_identity` hashes control-only ids
+  (F4, with `surrogatepass` so unencodable ids never raise);
+  `_safe_agent` caches only bounded self-sanitising ids and
+  `close()` clears it (F8); `evaluate()` timer starts before
+  `_evaluate` and the metric label comes from the raw tool name,
+  `_safe_tool_names` removed (F7, F11); `rule_deny` / `ask_rule`
+  use the sanitised tool name and the taint reason checks the
+  declared field against the patterns (F6).
+- `agentgate/tracing.py`: `decision_span` guards entry and exit (F7).
+- `integrations/__init__.py`: shared `_extract_text` helper (F3).
+- `integrations/langgraph.py`: `_approved` strict approval (F5),
+  checked-arguments snapshot before the hook (F1a), content-block
+  observation and withholding of unobservable read results (F3).
+- `integrations/langchain.py`: strict approval (F5), fail-closed
+  non-dict inputs (F2), content-block observation (F3), redacted
+  and bounded retained decisions, bounded pending reads (F9).
+- `pyproject.toml`: `integrations*` added to package discovery (F10).
+- `tests/test_phase6_review.py`: 33 new fail-first tests.
+- `tests/test_gate.py`: the control-only identity test rewritten to
+  the new semantics (F4).
+- `docs/OBSERVABILITY.md`, `docs/INTEGRATIONS.md`: the changed
+  contracts (tracer isolation, label membership, approval contract,
+  LangChain limits, retention bounds, withholding).
+- `hidden_files/probe-phase6-codex.py`: the fail-first probes for
+  all eleven Codex findings, runnable against any checkout.
+- `docs/phase5-review-reconciliation.md`: this section.
+- `docs/phase5-parent-verification.md`: Phase 6 re-verification
+  outcome (see that file for the numbers).
+
+### Residuals and follow-ups
+
+- F1b (LangChain hook mutating caller args): documented framework
+  limit, not fixable in a callback; the LangGraph wrapper does not
+  share it. If a future LangChain execution wrapper (a tool decorator
+  that gates inside the tool itself) is built, this limit closes.
+- F3 residual: a LangChain read result with no extractable text is
+  returned unobserved (a callback cannot withhold it), and a
+  non-message result (LangGraph `Command`) passes through unobserved
+  in both adapters.
+- F6 residual: schema/allowlist reason components can still carry
+  operator-chosen identifiers; those come from the policy file, the
+  same trust class as the patterns.
+- F9 residual: dropping the oldest pending read past the 1024 cap
+  loses that read's taint; reachable only on the double-failure path.
+- No re-review was run after the fixes (parent to judge).

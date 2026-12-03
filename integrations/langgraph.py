@@ -6,7 +6,19 @@ import copy
 import importlib
 import inspect
 
-from . import _gate_lock, _observe, _resolve
+from . import _extract_text, _gate_lock, _observe, _resolve
+
+
+def _approved(approval) -> bool:
+    """Whether an approval-hook result approves the call.
+
+    The documented contract (docs/INTEGRATIONS.md) is that a hook
+    returns ``False``, ``True``, or an approver name. Any other truthy
+    value (a dict such as ``{"approved": False}``, the integer 1, a
+    non-empty list) must NOT approve: ``bool()`` would accept it and
+    execute the call (Phase 6 review, Codex finding 5).
+    """
+    return approval is True or (isinstance(approval, str) and approval != "")
 
 
 def _framework():
@@ -27,14 +39,40 @@ def _framework():
     return ToolNode, ToolMessage
 
 
-def _checked_request(request, decision):
+def _checked_request(request, checked):
     """Send the gate's checked snapshot to the tool, not the original arguments."""
-    call = {**request.tool_call, "args": decision.checked_arguments}
+    call = {**request.tool_call, "args": checked}
     if hasattr(request, "override"):
         return request.override(tool_call=call)
-    checked = copy.copy(request)
-    checked.tool_call = call
-    return checked
+    checked_req = copy.copy(request)
+    checked_req.tool_call = call
+    return checked_req
+
+
+def _read_result(gate, lock, result, message_type, decision):
+    """Observe a read result, or withhold it when it cannot be observed.
+
+    Returns the result to pass on, or an error message when a read
+    result carries no extractable text: the gate cannot fingerprint
+    it, so handing it to the agent would silently drop the taint a
+    later write depends on (Phase 6 review, Codex finding 3). A
+    non-message result (for example a Command) is passed through
+    unchanged: the wrapper cannot inspect it, and that residual is
+    documented in docs/INTEGRATIONS.md.
+    """
+    if not isinstance(result, message_type):
+        return result
+    text = _extract_text(result.content)
+    if text is not None:
+        _observe(gate, lock, decision, text)
+        return result
+    if decision.tool in {"read_file", "query_db"}:
+        return message_type(
+            content="Gate withheld an unobservable read result",
+            tool_call_id=result.tool_call_id,
+            status="error",
+        )
+    return result
 
 
 def _evaluate(gate, lock, request, agent_id):
@@ -69,16 +107,20 @@ def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
 
     def wrapper(request, execute):
         decision = _evaluate(gate, lock, request, agent_id)
+        # Snapshot the checked arguments BEFORE the approval hook runs:
+        # the hook receives the decision, and a hook that mutates
+        # decision.checked_arguments must not change what executes
+        # (Phase 6 review, Codex finding 1). The snapshot is a deep
+        # copy, so nested values are frozen too.
+        checked = copy.deepcopy(decision.checked_arguments)
         allowed = decision.verdict == "allow"
         if decision.verdict == "ask":
             approval = _sync_approval(on_ask, decision)
-            allowed = bool(approval) and _resolve(gate, lock, decision, approval)
+            allowed = _approved(approval) and _resolve(gate, lock, decision, approval)
         if not allowed:
             return _blocked(message_type, request, decision)
-        result = execute(_checked_request(request, decision))
-        if isinstance(result, message_type) and isinstance(result.content, str):
-            _observe(gate, lock, decision, result.content)
-        return result
+        result = execute(_checked_request(request, checked))
+        return _read_result(gate, lock, result, message_type, decision)
 
     return wrapper
 
@@ -90,18 +132,18 @@ def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
 
     async def wrapper(request, execute):
         decision = _evaluate(gate, lock, request, agent_id)
+        # Snapshot before the approval hook, as in the sync wrapper.
+        checked = copy.deepcopy(decision.checked_arguments)
         allowed = decision.verdict == "allow"
         if decision.verdict == "ask":
             approval = on_ask(decision) if on_ask is not None else False
             if inspect.isawaitable(approval):
                 approval = await approval
-            allowed = bool(approval) and _resolve(gate, lock, decision, approval)
+            allowed = _approved(approval) and _resolve(gate, lock, decision, approval)
         if not allowed:
             return _blocked(message_type, request, decision)
-        result = await execute(_checked_request(request, decision))
-        if isinstance(result, message_type) and isinstance(result.content, str):
-            _observe(gate, lock, decision, result.content)
-        return result
+        result = await execute(_checked_request(request, checked))
+        return _read_result(gate, lock, result, message_type, decision)
 
     return wrapper
 

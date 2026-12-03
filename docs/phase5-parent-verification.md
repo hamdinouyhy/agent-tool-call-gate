@@ -608,3 +608,121 @@ on every profile run) and the benchmark re-run below.
   mismatches, $0** (attacks asked 6/58, benign asked 11/34,
   disguised denies 8; latency numbers are the slow disk, as before).
   New run record appended to `benchmark/results.json` (20 runs).
+
+## Phase 6 re-verification, item 6 (3 Dec 2026, branch `feat/phase-6-next-level`)
+
+Scope: all five Phase 6 items on HEAD `ba67280` (base `af906df`),
+re-verified end to end, then externally reviewed on the Phase 6 diff
+only, then re-verified after the review fixes. The task's claim that
+each item wrote its Phase 6 section into this file was wrong: only
+item 2 (speed) wrote one (above); items 1, 3, 4 and 5 wrote no section
+here. Their work is recorded in their own commits, in
+`docs/OBSERVABILITY.md`, `docs/COMPARISON.md`, `docs/INTEGRATIONS.md`,
+`CODE_OF_CONDUCT.md`, and in the review reconciliation below.
+
+### Pre-fix verification (on the unmodified Phase 6 HEAD)
+
+- **Full suite: 664 passed, 3 failed in 612.88 s**, ruff clean
+  (`ruff check agentgate tests fuzz` and `ruff check integrations`,
+  both clean). The 3 failures are the same 3 timing tests that fail
+  identically on main on this VM (file-backed latency p50 50.48 ms
+  vs 5 ms bound, long-string 3.07 s vs 2 s, email windowing 0.069 s
+  vs 0.05 s); 0 verdict failures. Log:
+  `hidden_files/phase6-reverify-suite.log`.
+- **Benchmark re-run: 0/58 leaks, 0/34 benign denied, 0 expected
+  mismatches, $0** (gate-off 40/58, blocklist 48/58, attacks asked
+  6/58, benign asked 11/34, disguised denies 8). New run record
+  appended to `benchmark/results.json`.
+- **Determinism: 0 mismatches on all three runs** (PYTHONHASHSEED 0,
+  1, unset), counts allow 472 / deny 404 / ask 124. Script:
+  `hidden_files/verdict_diff_phase6.py`; outputs
+  `hidden_files/det-phase6-seed0.json`, `-seed1.json`, `-unset.json`.
+- **Demo + MCP re-run: 58 passed** (`tests/test_demo.py`,
+  `test_fastapi_demo.py`, `test_mcp.py`, `test_mcp_http.py`,
+  `test_mcp_http_security.py`, `test_integrations.py`, 77.35 s).
+- **Frozen data untouched:** no eval, benchmark-case or fuzz-case
+  file edited; the fuzzer was not re-run (no detection module was
+  touched by items 1-2, and items 3-5 touch no code at all except
+  the integrations, which are not detection).
+
+### External review (Phase 6 diff only)
+
+- **Codex** (gpt-6.1-terra, xhigh, read-only sandbox, own live
+  probes): **NOT READY, 11 findings** (5 blocker, 5 major, 1 minor).
+  Prompt: `hidden_files/codex-phase6-prompt.txt`; log:
+  `hidden_files/reviews-phase6-codex.log`.
+- **Gemini** (gemini-3.5-flash-lite, thinking budget 16384,
+  maxOutputTokens 16384): **APPROVE, 1 minor/info finding**, refuted
+  (see below). Text: `hidden_files/reviews-phase6-gemini.txt`
+  (raw JSON in `.json`); script:
+  `hidden_files/gemini_phase6_review.py`.
+- Every Codex finding was probed live before any fix (probe script
+  `hidden_files/probe-phase6-codex.py`): all 11 mechanisms
+  confirmed. 10 findings are fixed fail-first (33 new tests in
+  `tests/test_phase6_review.py`, run on the unfixed code first: 25
+  failed, 7 passed, 1 skipped; all 33 pass after the fixes). One
+  finding splits: F1a (LangGraph hook mutating the checked snapshot)
+  is fixed; F1b (LangChain hook mutating the caller's own args) is
+  a framework limit, not an adapter defect, documented in
+  `docs/INTEGRATIONS.md` with a characterisation test. Gemini's G1
+  (`datetime.UTC` needs 3.11+) is refuted: `requires-python` is
+  `>=3.12`. One pinned test was rewritten to new semantics, not
+  weakened: `test_control_only_id_resolves_under_invalid_matching_
+  policy` (F4; the old expectation that a control-only id maps to
+  `"invalid"` was the bug; the test still asserts resolvability
+  through the call's own decision id, now via its hash). The review
+  fixes also caught and fixed a latent crash: `_raw_identity`
+  raised on unencodable (lone-surrogate) ids; it now hashes with
+  `surrogatepass` and never raises. Full dispositions, including
+  the probe evidence and the four documented residuals, in
+  `docs/phase5-review-reconciliation.md` (Phase 6 review section).
+- No re-review was run after the fixes (parent to judge).
+
+### Post-fix verification (after the review fixes)
+
+- **Full suite: 697 passed, 3 failed in 639.48 s** (664 + 33 new
+  review tests), ruff clean. The 3 failures are the same 3 timing
+  tests as above (file-backed p50 52.45 ms, long-string 3.09 s,
+  email 0.070 s); 0 verdict failures. Log:
+  `hidden_files/phase6-reverify-suite-postfix.log`.
+- **Benchmark re-run: 0/58 leaks, 0/34 benign denied, 0 expected
+  mismatches, $0** (identical counts to the pre-fix run). Second
+  new run record in `benchmark/results.json` (22 runs total).
+- **Determinism re-run: 0 mismatches on all three seeds** (0, 1,
+  unset), counts allow 472 / deny 404 / ask 124. Outputs
+  `hidden_files/det-phase6-postfix-seed0.json`, `-seed1.json`,
+  `-unset.json`.
+- **Affected suites re-run separately on the final tree: 174 passed**
+  (`test_integrations`, `test_observability`, `test_gate`,
+  `test_api_docs`, `test_ci_workflow`, `test_phase6_review`,
+  `test_round2b_regressions`, 120.57 s).
+- **Probe script re-run:** every fixed finding flips from
+  CONFIRMED to REFUTED (P1a, P3a, P4, P6a, P7a, P7b, P8, P9, P11);
+  P2, P3b and P5 now raise the intended `GateBlockedError` /
+  `GateApprovalRequiredError` instead of executing; P10 now
+  discovers `['agentgate', 'integrations']` via real setuptools
+  68.1.2. P1b stays CONFIRMED by design (the documented LangChain
+  limit).
+
+### Still not done before the merge
+
+- Remote CI must go green on this branch: the same 3 timing tests
+  fail on this VM's slow disk on main too, so only CI can settle
+  them. CI lint does not cover `integrations` (`ruff check
+  agentgate tests fuzz`); adding it is a one-word CI change for the
+  parent to approve (it would also have caught the item-4 ruff fix
+  earlier).
+- No re-review was run after the review fixes (parent to judge
+  whether one is owed).
+- The 0.2.0 PyPI upload is still the user's laptop step (now
+  including the `integrations` package, which the wheel previously
+  dropped).
+- Browser reviews are still owed (need the user's tabs).
+- Residuals from the review (documented, not hidden): the LangChain
+  hook-mutation limit (F1b); a LangChain read result with no
+  extractable text is returned unobserved, and a non-message result
+  (LangGraph `Command`) passes through unobserved (F3); reason
+  components can still carry operator-chosen identifiers from the
+  policy file (F6); dropping the oldest pending read past the 1024
+  cap loses that read's taint, reachable only on the double-failure
+  path (F9).

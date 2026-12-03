@@ -45,13 +45,20 @@ print(gate.metrics_text())
 - Tool keys are policy-defined names only. A call to a tool the policy
   does not define is bucketed under the fixed label `unknown_tool`:
   caller-chosen tool names never become metrics keys, and the number
-  of buckets is bounded by the policy size plus one. The audit log
+  of buckets is bounded by the policy size plus one. Membership is
+  decided from the raw tool name, so an unknown tool literally named
+  like a policy tool's sanitised form (for example
+  `[REDACTED:aws_access_key]`) still lands in `unknown_tool` instead
+  of that tool's bucket (Phase 6 review). The audit log
   keeps the exact sanitised tool name.
 - Latency is wall time of the core evaluation in milliseconds,
   including the audit write but excluding the observers' own time
-  (the log handler, the span), so it stays comparable regardless of
-  the logging sink. The OTel span's own duration covers the full call
-  including the observers. Percentiles are computed from a bounded
+  (the log handler, the span) and the tracer startup, so it stays
+  comparable regardless of the logging sink or tracer. The OTel
+  span's own duration covers the full call including the observers.
+  A broken tracer can never break evaluation: span entry and exit
+  failures are swallowed and the decision is returned anyway
+  (Phase 6 review). Percentiles are computed from a bounded
   recent window: at most 1024 samples per tool and 1024 overall;
   older samples drop out, so a long-running gate does not grow memory
   without bound.
@@ -183,7 +190,10 @@ not a core dependency) to run it.
   identifiers (a policy pattern name plus a field path, or a fixed
   code), never caller text; a reason's field component is a
   schema-declared argument name, or the fixed token `field` when the
-  key is caller-chosen. Spans never record exceptions. The call id
+  key is caller-chosen or when the declared name itself matches a
+  credential or PII pattern; a `rule_deny` / `ask_rule` reason uses
+  the sanitised tool name, so a credential-shaped policy tool name
+  never reaches a log line raw. Spans never record exceptions. The call id
   in the log is a SHA-256 hash, not the id itself.
 - **No arguments anywhere in observability.** Metrics keys are tool
   names and verdicts only. Nothing in this feature reads argument

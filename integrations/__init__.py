@@ -75,6 +75,33 @@ def _gate_lock(gate):
         return lock
 
 
+def _extract_text(content) -> str | None:
+    """Extract observable text from a tool result, or None.
+
+    A plain string is itself. A list of content blocks (the shape
+    LangGraph ToolMessages use) contributes the ``text`` of every
+    ``{"type": "text", "text": ...}`` block, joined. Anything else
+    (image blocks, a missing value, an unknown shape) yields None:
+    the caller must not treat it as observed, because no text was
+    seen to fingerprint (Phase 6 review, Codex finding 3).
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, dict):
+        text = content.get("text")
+        return text if isinstance(text, str) else None
+    if isinstance(content, list):
+        parts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        ]
+        return "".join(parts) if parts else None
+    return None
+
+
 def _observe(gate, lock, decision, result: str) -> None:
     if decision.tool in {"read_file", "query_db"}:
         with lock:

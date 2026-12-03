@@ -250,11 +250,29 @@ def _raw_identity(value: Any, policy: Policy) -> str:
         return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
     cleaned = "".join(char for char in value if char.isprintable())
     if not cleaned:
-        return "invalid"
+        # An empty id stays the "invalid" sentinel (it cannot be looked
+        # up anyway). A control-character-only id is hashed on its raw
+        # value instead: every such id used to map to "invalid", so two
+        # different control-only ids shared one identity, the second
+        # read overwrote the first, and its observation failed
+        # (Phase 6 review, Codex finding 4). Hashing keeps them
+        # distinct and still resolvable: the decision carries the hash
+        # and lookups return a hash unchanged. The hash encodes with
+        # surrogatepass so an unencodable id (a lone surrogate) can
+        # never raise here: the call is denied as input_invalid by
+        # the validity check, and the identity only needs to be a
+        # safe string.
+        if not value:
+            return "invalid"
+        return "sha256:" + hashlib.sha256(
+            value.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
     if cleaned == "invalid":
         return "invalid"
     if cleaned != value:
-        return "sha256:" + hashlib.sha256(value.encode("utf-8")).hexdigest()
+        return "sha256:" + hashlib.sha256(
+            value.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
     # A printable id is sanitised once, not once for the raw id and once
     # again for the identical cleaned id: _safe_name runs the full
     # redaction pass, so the duplicate call paid for it twice per
@@ -463,7 +481,6 @@ class Gate:
         self._safe_tools = {
             name: _safe_name(name, self.policy) for name in self.policy.tools
         }
-        self._safe_tool_names = frozenset(self._safe_tools.values())
         # The most recent agent id and its sanitised form. The common
         # case is one agent proposing call after call, so remembering
         # one id saves a redaction pass per evaluate. Only one raw id
@@ -578,7 +595,16 @@ class Gate:
         if last is not None and type(agent_id) is str and agent_id == last[0]:
             return last[1]
         safe = _safe_name(agent_id, self.policy)
-        if type(agent_id) is str:
+        # Cache only a bounded id that sanitises to itself. An overlong
+        # id (rejected as input_invalid) or a credential-shaped id must
+        # never be retained: the raw value would sit in memory until
+        # another agent proposes, and past close() (Phase 6 review,
+        # Codex finding 8). A normal id is unaffected.
+        if (
+            type(agent_id) is str
+            and 0 < len(agent_id) <= 256
+            and safe == agent_id
+        ):
             self._last_agent = (agent_id, safe)
         return safe
 
@@ -631,12 +657,26 @@ class Gate:
         is recorded for it.
 
         ``latency_ms`` is core evaluation time: it excludes the
-        observers' own time (the log handler, the span), so it stays
-        comparable regardless of the logging sink. The OTel span's own
-        duration covers the full call including the observers.
+        observers' own time (the log handler, the span) and the tracer
+        startup, so it stays comparable regardless of the logging sink
+        or tracer. The OTel span's own duration covers the full call
+        including the observers.
+
+        The metric label is decided from the raw tool name, not from
+        the sanitised decision tool: an unknown tool literally named
+        like a policy tool's sanitised form (for example
+        ``[REDACTED:aws_access_key]``) must land in ``unknown_tool``,
+        not in that policy tool's bucket (Phase 6 review, Codex
+        finding 11).
         """
-        start = time.perf_counter()
+        # The raw name is what _evaluate resolves against the policy;
+        # it is only used for the label after _evaluate succeeds.
+        raw_tool = call.tool if call is not None else tool
         with tracing.decision_span() as span:
+            # The timer starts immediately before _evaluate, after span
+            # entry, so a slow tracer startup is not counted as core
+            # latency (Phase 6 review, Codex finding 7).
+            start = time.perf_counter()
             decision = Gate._evaluate(
                 self,
                 call,
@@ -648,8 +688,8 @@ class Gate:
             )
             latency_ms = (time.perf_counter() - start) * 1000
             tool_label = (
-                decision.tool
-                if decision.tool in self._safe_tool_names
+                self._safe_tools.get(raw_tool, "unknown_tool")
+                if isinstance(raw_tool, str)
                 else "unknown_tool"
             )
             try:
@@ -764,7 +804,7 @@ class Gate:
             )
             verdict = "deny"
         elif rule.action == "deny":
-            verdict, reason = "deny", f"rule_deny:{_safe_component(call.tool)}"
+            verdict, reason = "deny", f"rule_deny:{safe_tool}"
         else:
             error = next(self._validators[call.tool].iter_errors(call.arguments), None)
             if error:
@@ -862,7 +902,12 @@ class Gate:
                     # argument key is the fixed token "field", so a
                     # caller key that is itself sensitive text (a phone
                     # number used as a key) never reaches a reason code,
-                    # the audit log, or a decision log line.
+                    # the audit log, or a decision log line. A declared
+                    # field is used only if it sanitises to itself: a
+                    # schema field whose name itself matches a credential
+                    # or PII pattern (a phone-number field name) also
+                    # falls back to "field" (Phase 6 review, Codex
+                    # finding 6).
                     schema_props = (
                         rule.args_schema.get("properties", {})
                         if isinstance(rule.args_schema, Mapping)
@@ -874,6 +919,7 @@ class Gate:
                         + (
                             _safe_component(taint_field)
                             if taint_field in schema_props
+                            and _safe_name(taint_field, self.policy) == taint_field
                             else "field"
                         )
                         if tainted_keys
@@ -902,7 +948,7 @@ class Gate:
                     ):
                         verdict, reason = (
                             "ask",
-                            f"ask_rule:{_safe_component(call.tool)}",
+                            f"ask_rule:{safe_tool}",
                         )
                     elif risk >= self.policy.ask_threshold:
                         verdict, reason = "ask", "score_threshold"
@@ -1075,3 +1121,7 @@ class Gate:
         # never into a wrong result.
         scan_variants.cache_clear()
         has_pattern.cache_clear()
+        # The most-recent-agent cache is instance state, not a
+        # process-wide cache, but it can still hold a raw agent id, so
+        # it is cleared here too (Phase 6 review, Codex finding 8).
+        self._last_agent = None

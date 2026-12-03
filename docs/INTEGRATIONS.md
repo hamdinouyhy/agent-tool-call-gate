@@ -30,3 +30,47 @@ dependent reads and writes in separate graph steps. The LangGraph wrapper passes
 the gate's checked arguments to the tool. LangChain callbacks cannot replace
 tool inputs, so tools must ensure their executed arguments match the gate's
 checked arguments, especially for normalized paths.
+
+## Limits and contracts (Phase 6 review)
+
+- **Approval hooks.** A hook must return `False`, `True`, or an
+  approver name (a non-empty string). Any other value, however truthy
+  (a dict such as `{"approved": False}`, the integer `1`, a non-empty
+  list), is treated as not approved and the call is blocked. The
+  LangGraph wrapper snapshots the checked arguments before the hook
+  runs, so a hook that mutates the decision cannot change what
+  executes.
+- **LangChain cannot substitute inputs.** The callback can only block
+  a call, never replace its arguments: the tool always runs with the
+  arguments the caller passed to `invoke()`. If the app's own code
+  mutates those arguments after evaluation (including inside its own
+  approval hook), the mutated arguments execute; that is the caller's
+  responsibility, per the gate's contract that the caller must execute
+  exactly the arguments that were checked. A tool invoked with a bare
+  string (a single-argument tool) is blocked outright: the callback
+  cannot see the real argument, so it fails closed instead of
+  evaluating `{}` while the tool receives the real input.
+- **Read results are observed as text.** The adapters extract text
+  from a plain string result and from content blocks
+  (`{"type": "text", "text": ...}`). A LangGraph read result with no
+  extractable text (image-only blocks) is withheld: the wrapper
+  returns an error instead of the result, because the gate cannot
+  fingerprint it and handing it to the agent would silently drop the
+  taint a later write depends on. A LangChain result with no
+  extractable text cannot be withheld (a callback cannot replace the
+  result), so it is returned unobserved; that is a documented
+  residual. A non-message result (for example a LangGraph `Command`)
+  is passed through unobserved in both adapters.
+- **Retained state is bounded and redacted.** `GateCallbackHandler`
+  keeps at most 256 past decisions, and each retained copy carries
+  the redacted arguments, never the raw checked arguments (which can
+  hold a live credential). At most 1024 read results may wait for
+  their `on_tool_end`; past that the oldest is dropped. The drop only
+  matters when a run's `on_tool_error` is never dispatched (a sibling
+  callback failed in `on_tool_start` while the tool body also
+  failed); dropping the oldest entry then loses that read's taint,
+  which is the documented price of the bound.
+- **Control-character-only call ids are distinct.** Two such ids used
+  to share the `invalid` identity, so the second read overwrote the
+  first and its observation failed silently. Each now hashes to its
+  own identity, so both observations land.
