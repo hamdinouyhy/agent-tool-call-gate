@@ -726,3 +726,36 @@ here. Their work is recorded in their own commits, in
   policy file (F6); dropping the oldest pending read past the 1024
   cap loses that read's taint, reachable only on the double-failure
   path (F9).
+
+### Parent verification of Phase 6 (3 Dec 2026, ~13:44-13:56 MYT)
+
+- **Suite: 697 passed, 3 failed, ruff clean** (parent run, 694.69 s);
+  the 3 failures are the same 3 timing tests that fail on main on
+  this VM; 0 verdict failures.
+- **Determinism: 0 mismatches on three seeds** (PYTHONHASHSEED 0, 1,
+  unset), counts allow 472 / deny 404 / ask 124.
+- **Benchmark verified from `benchmark/results.json`:** latest run,
+  gate 58 attacks 0 leaked, 34 benign 0 denied, expected_mismatches [].
+- **Comparison verified from the raw result files:** LLM Guard
+  flagged 13/58 attacks and 17/34 benign (per-scanner counts in
+  `hidden_files/llm-guard-comparison/results.json`); NeMo broad
+  blocked 43/58 attacks and 29/34 benign, narrow 5/58 and 9/34
+  (`hidden_files/nemo-comparison/results.json`,
+  `results-narrow.json`). The evidence files are now tracked in the
+  repo (force-added by the parent; they were gitignored before).
+- **Parent fixes on top of the coordinator's work:** CI lint now
+  covers `integrations` (one-word change); `opentelemetry-sdk`
+  added test-only to `requirements-dev.txt` so the live-span test
+  runs in CI instead of skipping; `docs/good-first-issues.md`
+  moved out of gitignored `hidden_files/` so the drafts are tracked;
+  Phase 6 entries added to the 0.2.0 CHANGELOG section.
+- **Not re-reviewed after the review fixes** (items 1 and 6); the
+  fixes are small, measured, and test-covered, so no re-review was
+  ordered. **Fuzzer not re-run** (detection untouched; run 17
+  stands: 86/2000, 0 new, FP 0/500).
+
+**Merge decision: APPROVED.** Merged to main and pushed; remote CI to
+confirm green. Still owed from the user: OSS-Fuzz submission (and the
+`primary_contact` in the draft), which of the 7 good-first-issue
+drafts to publish, whether to declare the `[langgraph]` /
+`[langchain]` optional extras, and whether a re-review is wanted.
