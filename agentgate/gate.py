@@ -493,7 +493,9 @@ class Gate:
         # non-read would then be mistaken for a read. Classification
         # always goes through is_read_tool with the raw name.
         self._safe_read_tools = frozenset(
-            self._safe_tools.get(name, _safe_name(name, self.policy))
+            self._safe_tools[name]
+            if name in self._safe_tools
+            else _safe_name(name, self.policy)
             for name in self._read_tools
         )
         # The most recent agent id and its sanitised form. The common

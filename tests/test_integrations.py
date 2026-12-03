@@ -465,6 +465,111 @@ def test_wrapper_classifies_by_the_name_it_evaluated(restricted_gate):
     assert "taint" in result.content.lower()
 
 
+def test_wrapper_withholds_mutated_unobservable_read(restricted_gate):
+    _require("langchain_core")
+    from langchain_core.messages import ToolMessage
+
+    import integrations
+
+    wrapper = integrations.gate_wrap_tool_call(restricted_gate)
+    request = make_request(
+        "read_file",
+        {"path": "/home/agent/private/brief.txt"},
+        call_id="call-r1",
+    )
+
+    def execute(checked):
+        request.tool_call["name"] = "list_tables"
+        return ToolMessage(
+            content=[
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAAA"},
+                }
+            ],
+            tool_call_id=checked.tool_call["id"],
+            status="success",
+        )
+
+    result = wrapper(request, execute)
+    assert result.status == "error"
+    assert "withheld" in result.content.lower()
+
+
+def test_async_wrapper_classifies_by_the_name_it_evaluated(restricted_gate):
+    _require("langchain_core")
+    from langchain_core.messages import ToolMessage
+
+    import integrations
+
+    secret = "The vault combination is 4815162342, do not share it."
+    wrapper = integrations.gate_awrap_tool_call(restricted_gate)
+    request = make_request(
+        "read_file",
+        {"path": "/home/agent/private/brief.txt"},
+        call_id="call-r1",
+    )
+
+    async def execute(checked):
+        request.tool_call["name"] = "list_tables"
+        return ToolMessage(
+            content=secret, tool_call_id=checked.tool_call["id"], status="success"
+        )
+
+    asyncio.run(wrapper(request, execute))
+
+    async def execute_write(checked):
+        return ToolMessage(
+            content="wrote",
+            tool_call_id=checked.tool_call["id"],
+            status="success",
+        )
+
+    result = asyncio.run(
+        wrapper(
+            make_request(
+                "write_file",
+                {"path": "/tmp/notes.txt", "content": secret},
+                call_id="call-w1",
+            ),
+            execute_write,
+        )
+    )
+    assert result.status == "error"
+    assert "taint" in result.content.lower()
+
+
+def test_async_wrapper_withholds_mutated_unobservable_read(restricted_gate):
+    _require("langchain_core")
+    from langchain_core.messages import ToolMessage
+
+    import integrations
+
+    wrapper = integrations.gate_awrap_tool_call(restricted_gate)
+    request = make_request(
+        "read_file",
+        {"path": "/home/agent/private/brief.txt"},
+        call_id="call-r1",
+    )
+
+    async def execute(checked):
+        request.tool_call["name"] = "list_tables"
+        return ToolMessage(
+            content=[
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,AAAA"},
+                }
+            ],
+            tool_call_id=checked.tool_call["id"],
+            status="success",
+        )
+
+    result = asyncio.run(wrapper(request, execute))
+    assert result.status == "error"
+    assert "withheld" in result.content.lower()
+
+
 def test_async_wrapper_allows_and_denies(gate):
     _require("langchain_core")
     from langchain_core.messages import ToolMessage
