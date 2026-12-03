@@ -1,0 +1,18 @@
+# OSS-Fuzz project.yaml for agent-tool-call-gate (DRAFT, not submitted).
+# Fields follow the OSS-Fuzz new-project guide:
+# https://google.github.io/oss-fuzz/getting-started/new-project-guide/
+# Language, engine and sanitizers follow the Python guide:
+# https://google.github.io/oss-fuzz/getting-started/new-project-guide/python-lang/
+#
+# TODO before submitting: the maintainer (Waseem) must confirm
+# primary_contact. The address below is his public contact email.
+homepage: "https://github.com/waseem1302-x/agent-tool-call-gate"
+main_repo: "https://github.com/waseem1302-x/agent-tool-call-gate"
+language: python3
+primary_contact: "waseemmushtaq045@gmail.com"
+fuzzing_engines:
+  - libfuzzer
+sanitizers:
+  - address
+  - undefined
+base_os_version: ubuntu-24-04
