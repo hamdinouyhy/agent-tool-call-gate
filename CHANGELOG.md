@@ -16,7 +16,11 @@ until then.
   list is observed exactly like the built-in `read_file` and
   `query_db`, so the taint engine engages for real tool names instead
   of only the two built-ins. Its observation source is the tool name
-  with a `:*` suffix. With no list declared, behaviour is unchanged.
+  with a `:*` suffix. With no list declared, the observed set is
+  unchanged (`read_file` and `query_db`); the raw-name classification
+  itself is a security improvement over the old adapters, which
+  compared the sanitised decision name against literal names and
+  skipped a read whose name redacted.
   `Gate.read_tools` exposes the observed set, and the LangGraph and
   LangChain integrations auto-observe declared read tools. Reads are
   classified by the raw tool name (`Gate.is_read_tool`): a read is
