@@ -541,6 +541,14 @@ def _build_policy(document: Any, path: Path, digest: str) -> Policy:
     unknown_read_tools = [name for name in read_tools_raw if name not in tools]
     if unknown_read_tools:
         raise PolicyError("read_tools names a tool not in tools")
+    # The built-ins keep their own scoped sources (a read_file result
+    # is fingerprinted only under a restricted prefix, a query_db
+    # result only for a restricted table). Listing one would promise
+    # fingerprinting the scoping does not provide, so reject it and
+    # say so instead of silently observing nothing for the unscoped
+    # reads.
+    if "read_file" in read_tools_raw or "query_db" in read_tools_raw:
+        raise PolicyError("read_tools must not list read_file or query_db")
     return Policy(
         1,
         default_action,

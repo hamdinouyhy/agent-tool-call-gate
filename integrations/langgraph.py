@@ -49,8 +49,12 @@ def _checked_request(request, checked):
     return checked_req
 
 
-def _read_result(gate, lock, result, message_type, decision):
+def _read_result(gate, lock, result, message_type, decision, tool):
     """Observe a read result, or withhold it when it cannot be observed.
+
+    ``tool`` is the raw tool name from the request: classification uses
+    the raw name, never the decision's sanitised name, which can
+    collide across distinct tools.
 
     Returns the result to pass on, or an error message when a read
     result carries no extractable text: the gate cannot fingerprint
@@ -64,9 +68,9 @@ def _read_result(gate, lock, result, message_type, decision):
         return result
     text = _extract_text(result.content)
     if text is not None:
-        _observe(gate, lock, decision, text)
+        _observe(gate, lock, decision, text, tool)
         return result
-    if decision.tool in gate.read_tools:
+    if gate.is_read_tool(tool):
         return message_type(
             content="Gate withheld an unobservable read result",
             tool_call_id=result.tool_call_id,
@@ -120,7 +124,9 @@ def gate_wrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
         if not allowed:
             return _blocked(message_type, request, decision)
         result = execute(_checked_request(request, checked))
-        return _read_result(gate, lock, result, message_type, decision)
+        return _read_result(
+            gate, lock, result, message_type, decision, request.tool_call["name"]
+        )
 
     return wrapper
 
@@ -143,7 +149,9 @@ def gate_awrap_tool_call(gate, *, on_ask=None, agent_id="langgraph"):
         if not allowed:
             return _blocked(message_type, request, decision)
         result = await execute(_checked_request(request, checked))
-        return _read_result(gate, lock, result, message_type, decision)
+        return _read_result(
+            gate, lock, result, message_type, decision, request.tool_call["name"]
+        )
 
     return wrapper
 

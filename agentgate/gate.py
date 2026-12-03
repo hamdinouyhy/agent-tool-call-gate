@@ -487,6 +487,14 @@ class Gate:
         self._read_tools = frozenset({"read_file", "query_db"}) | frozenset(
             self.policy.read_tools
         )
+        # The same set with sanitised names, for display only. Never
+        # use it to classify a call: sanitising is many-to-one, so two
+        # distinct raw names can share one sanitised form, and a
+        # non-read would then be mistaken for a read. Classification
+        # always goes through is_read_tool with the raw name.
+        self._safe_read_tools = frozenset(
+            self._safe_tools.get(name, name) for name in self._read_tools
+        )
         # The most recent agent id and its sanitised form. The common
         # case is one agent proposing call after call, so remembering
         # one id saves a redaction pass per evaluate. Only one raw id
@@ -505,13 +513,21 @@ class Gate:
         """Sanitised names of the tools whose results the gate observes.
 
         The built-in read_file and query_db plus every tool declared in
-        the policy's flow.read_tools list. Integrations compare a
-        decision's (sanitised) tool name against this set, so a declared
-        read tool is auto-observed exactly like a built-in one.
+        the policy's flow.read_tools list. Introspection only: two
+        distinct raw names can sanitise to one form, so never classify
+        a call with this set. Use is_read_tool with the raw tool name.
         """
-        return frozenset(
-            self._safe_tools.get(name, name) for name in self._read_tools
-        )
+        return self._safe_read_tools
+
+    def is_read_tool(self, tool: str) -> bool:
+        """Whether the raw tool name is an observed read tool.
+
+        Compares the raw, policy-matched name, never a sanitised one:
+        sanitising is many-to-one, so a non-read tool whose name
+        redacts to the same token as a read tool must not be mistaken
+        for a read.
+        """
+        return tool in self._read_tools
 
     def _read_source(self, tool: str, arguments: dict) -> str:
         if tool == "read_file":

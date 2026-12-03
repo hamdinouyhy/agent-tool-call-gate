@@ -672,6 +672,173 @@ def test_callback_observes_declared_read_tool_so_taint_flows(declared_read_gate)
     assert any("tainted_content" in reason for reason in decision.reasons)
 
 
+@pytest.fixture
+def colliding_gate(tmp_path, policy_factory):
+    # Two distinct tools whose names sanitise to the identical token:
+    # both AKIA keys redact to [REDACTED:aws_access_key]. The first is
+    # a declared read tool, the second is not a read at all. Any check
+    # that compares sanitised names confuses them.
+    def configure(policy):
+        policy["flow"]["read_tools"] = ["AKIAIOSFODNN7EXAMPLE"]
+        for name in ("AKIAIOSFODNN7EXAMPLE", "AKIAZZZZZZZZZZZZZZZZ"):
+            policy["tools"][name] = {
+                "action": "allow",
+                "description": "Collision probe tool.",
+                "cost": 0,
+                "sensitivity": 0,
+                "args_schema": {
+                    "type": "object",
+                    "properties": {"topic": {"type": "string"}},
+                    "required": ["topic"],
+                    "additionalProperties": False,
+                },
+            }
+        policy["tools"]["write_file"]["allowlist"]["path"] = [
+            "/tmp/notes.txt",
+            "/home/agent/docs/plan.md",
+        ]
+
+    g = Gate(policy_factory(configure), tmp_path / "gate.db")
+    try:
+        yield g
+    finally:
+        g.close()
+
+
+def test_wrapper_does_not_confuse_sanitised_name_collisions(colliding_gate):
+    _require("langchain_core")
+    from langchain_core.messages import ToolMessage
+
+    import integrations
+
+    read_secret = "The vault combination is 4815162342, do not share it."
+    other_text = "The cafeteria menu lists soup and sandwiches today."
+    wrapper = integrations.gate_wrap_tool_call(colliding_gate)
+
+    def execute(request):
+        if request.tool_call["name"] == "AKIAIOSFODNN7EXAMPLE":
+            return ToolMessage(
+                content=read_secret,
+                tool_call_id=request.tool_call["id"],
+                status="success",
+            )
+        if request.tool_call["name"] == "AKIAZZZZZZZZZZZZZZZZ":
+            if request.tool_call["id"] == "call-n1":
+                # An image-only result has no extractable text. A
+                # non-read must pass through unchanged, never be
+                # withheld as an unobservable read.
+                return ToolMessage(
+                    content=[
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AAAA"},
+                        }
+                    ],
+                    tool_call_id=request.tool_call["id"],
+                    status="success",
+                )
+            # A text result from the same non-read tool: it must still
+            # not be fingerprinted.
+            return ToolMessage(
+                content=other_text,
+                tool_call_id=request.tool_call["id"],
+                status="success",
+            )
+        if request.tool_call["name"] == "write_file":
+            return ToolMessage(
+                content="wrote",
+                tool_call_id=request.tool_call["id"],
+                status="success",
+            )
+        raise AssertionError(f"unexpected tool {request.tool_call['name']}")
+
+    wrapper(
+        make_request(
+            "AKIAIOSFODNN7EXAMPLE", {"topic": "quarterly"}, call_id="call-r1"
+        ),
+        execute,
+    )
+    image_result = wrapper(
+        make_request(
+            "AKIAZZZZZZZZZZZZZZZZ", {"topic": "menu"}, call_id="call-n1"
+        ),
+        execute,
+    )
+    assert image_result.status == "success"
+    assert isinstance(image_result.content, list)
+    wrapper(
+        make_request(
+            "AKIAZZZZZZZZZZZZZZZZ", {"topic": "menu"}, call_id="call-n2"
+        ),
+        execute,
+    )
+    # The read was observed despite its name redacting, so its text
+    # taints a later write.
+    denied = wrapper(
+        make_request(
+            "write_file",
+            {"path": "/tmp/notes.txt", "content": read_secret},
+            call_id="call-w1",
+        ),
+        execute,
+    )
+    assert denied.status == "error"
+    assert "taint" in denied.content.lower()
+    # The non-read's text was never fingerprinted: writing it is fine.
+    allowed = wrapper(
+        make_request(
+            "write_file",
+            {"path": "/tmp/notes.txt", "content": other_text},
+            call_id="call-w2",
+        ),
+        execute,
+    )
+    assert allowed.status == "success"
+
+
+def test_callback_does_not_retain_colliding_non_read(colliding_gate):
+    _require("langchain_core")
+
+    import integrations
+
+    read_secret = "The vault combination is 4815162342, do not share it."
+    other_text = "The cafeteria menu lists soup and sandwiches today."
+    handler = integrations.GateCallbackHandler(colliding_gate)
+    # The non-read tool shares the read tool's sanitised name, but its
+    # raw name is not a read: it must never be retained as a pending read.
+    handler.on_tool_start(
+        {"name": "AKIAZZZZZZZZZZZZZZZZ"},
+        "{}",
+        run_id="run-other",
+        inputs={"topic": "menu"},
+    )
+    assert handler._reads == {}
+    handler.on_tool_start(
+        {"name": "AKIAIOSFODNN7EXAMPLE"},
+        "{}",
+        run_id="run-read",
+        inputs={"topic": "quarterly"},
+    )
+    assert set(handler._reads) == {"run-read"}
+    handler.on_tool_end(read_secret, run_id="run-read")
+    handler.on_tool_end(other_text, run_id="run-other")
+    write = colliding_gate.evaluate(
+        tool="write_file",
+        arguments={"path": "/tmp/notes.txt", "content": read_secret},
+        call_id="call-cb-w1",
+        agent_id="langchain",
+    )
+    assert write.verdict == "deny"
+    assert any("tainted_content" in reason for reason in write.reasons)
+    benign = colliding_gate.evaluate(
+        tool="write_file",
+        arguments={"path": "/tmp/notes.txt", "content": other_text},
+        call_id="call-cb-w2",
+        agent_id="langchain",
+    )
+    assert benign.verdict == "allow"
+
+
 # --- Example ----------------------------------------------------------------
 
 

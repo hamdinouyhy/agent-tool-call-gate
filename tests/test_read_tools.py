@@ -71,6 +71,8 @@ def test_gate_read_tools_includes_builtins_and_declared(
         lambda p: p["flow"].update(read_tools=["x" * 257]),
         lambda p: p["flow"].update(read_tools=["get_notes", "get_notes"]),
         lambda p: p["flow"].update(read_tools=["no_such_tool"]),
+        lambda p: p["flow"].update(read_tools=["read_file"]),
+        lambda p: p["flow"].update(read_tools=["query_db"]),
     ],
 )
 def test_policy_rejects_invalid_read_tools(policy_factory, change):
@@ -80,6 +82,32 @@ def test_policy_rejects_invalid_read_tools(policy_factory, change):
 
     with pytest.raises(PolicyError):
         Policy.load(policy_factory(combined))
+
+
+def test_build_policy_rejects_tuple_read_tools():
+    # A tuple can never arrive through YAML, which has no tuple type,
+    # but _build_policy must still reject it: the check is isinstance
+    # against list, not a length or truthiness test.
+    from pathlib import Path
+
+    from agentgate.policy import _build_policy
+
+    document = {
+        "version": 1,
+        "flow": {"read_tools": ("get_notes",)},
+        "tools": {"get_notes": {"action": "allow"}},
+    }
+    with pytest.raises(PolicyError):
+        _build_policy(document, Path("policy.yaml"), "0" * 64)
+
+
+def test_gate_is_read_tool_uses_raw_names(tmp_path, policy_factory):
+    gate = Gate(policy_factory(_add_get_notes), tmp_path / "audit.db")
+    assert gate.is_read_tool("get_notes") is True
+    assert gate.is_read_tool("read_file") is True
+    assert gate.is_read_tool("query_db") is True
+    assert gate.is_read_tool("list_tables") is False
+    gate.close()
 
 
 def test_declared_read_tool_is_observed_and_taints_later_write(

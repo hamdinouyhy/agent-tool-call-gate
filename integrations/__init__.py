@@ -102,8 +102,11 @@ def _extract_text(content) -> str | None:
     return None
 
 
-def _observe(gate, lock, decision, result: str) -> None:
-    if decision.tool in gate.read_tools:
+def _observe(gate, lock, decision, result: str, tool: str) -> None:
+    # ``tool`` is the raw tool name from the call, not the decision's
+    # sanitised name: sanitising is many-to-one, so a non-read whose
+    # name redacts to the same token as a read must not be observed.
+    if gate.is_read_tool(tool):
         with lock:
             try:
                 gate.observe(decision.call_id, result)
