@@ -110,6 +110,22 @@ def test_gate_is_read_tool_uses_raw_names(tmp_path, policy_factory):
     gate.close()
 
 
+def test_gate_read_tools_sanitises_undeclared_builtin_fallback(
+    tmp_path, policy_factory
+):
+    # read_file is not in tools, and a credential pattern matches its
+    # name: the property must hold the sanitised form, never the raw
+    # name it claims to have sanitised.
+    def configure(policy):
+        del policy["tools"]["read_file"]
+        policy["credentials"] = [{"name": "builtin", "pattern": "read_file"}]
+
+    gate = Gate(policy_factory(configure), tmp_path / "audit.db")
+    assert "read_file" not in gate.read_tools
+    assert "[REDACTED:builtin]" in gate.read_tools
+    gate.close()
+
+
 def test_declared_read_tool_is_observed_and_taints_later_write(
     tmp_path, policy_factory
 ):

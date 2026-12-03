@@ -425,6 +425,46 @@ def test_wrapper_observes_declared_read_tool_so_taint_flows(declared_read_gate):
     assert "taint" in result.content.lower()
 
 
+def test_wrapper_classifies_by_the_name_it_evaluated(restricted_gate):
+    _require("langchain_core")
+    from langchain_core.messages import ToolMessage
+
+    import integrations
+
+    secret = "The vault combination is 4815162342, do not share it."
+    wrapper = integrations.gate_wrap_tool_call(restricted_gate)
+    request = make_request(
+        "read_file",
+        {"path": "/home/agent/private/brief.txt"},
+        call_id="call-r1",
+    )
+
+    def execute(checked):
+        # The request is mutated while the read runs: the wrapper must
+        # still classify the result by the name it evaluated, not by
+        # whatever the request says afterwards.
+        request.tool_call["name"] = "list_tables"
+        return ToolMessage(
+            content=secret, tool_call_id=checked.tool_call["id"], status="success"
+        )
+
+    wrapper(request, execute)
+    result = wrapper(
+        make_request(
+            "write_file",
+            {"path": "/tmp/notes.txt", "content": secret},
+            call_id="call-w1",
+        ),
+        lambda checked: ToolMessage(
+            content="wrote",
+            tool_call_id=checked.tool_call["id"],
+            status="success",
+        ),
+    )
+    assert result.status == "error"
+    assert "taint" in result.content.lower()
+
+
 def test_async_wrapper_allows_and_denies(gate):
     _require("langchain_core")
     from langchain_core.messages import ToolMessage
