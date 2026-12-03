@@ -411,6 +411,9 @@ agentgate/
   taint.py        bounded observation fingerprints and flow matching
   audit.py        SQLite append-only log, hash chain, verify()
   gate.py         Gate.evaluate, Gate.resolve, decision order
+  metrics.py      cheap in-process counters and latency percentiles
+  decision_log.py JSON decision lines on logger agentgate.decisions
+  tracing.py      optional OpenTelemetry span per evaluate(), guarded import
 ```
 
 Runtime dependencies, pinned in `requirements.txt`: `pyyaml`, `jsonschema`.

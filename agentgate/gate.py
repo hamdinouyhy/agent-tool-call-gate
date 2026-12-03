@@ -15,8 +15,11 @@ from typing import Any
 
 from jsonschema import validators
 
+from . import tracing
 from .audit import AuditLog
+from .decision_log import emit_decision
 from .matching import has_pattern
+from .metrics import Metrics
 from .models import Decision, ToolCall
 from .normalize import (
     is_opaque,
@@ -415,7 +418,14 @@ class Gate:
     arguments only after an allow, or after a pending ask has been approved.
     """
 
-    def __init__(self, policy_path: str | Path, db_path: str | Path = "agentgate.db"):
+    def __init__(
+        self,
+        policy_path: str | Path,
+        db_path: str | Path = "agentgate.db",
+        *,
+        metrics: bool = True,
+        log_decisions: bool = True,
+    ):
         self.policy = Policy.load(policy_path)
         self._validators = {}
         for name, rule in self.policy.tools.items():
@@ -439,6 +449,20 @@ class Gate:
         self._taint = TaintStore(self.audit)
         self._allowed_reads: dict[str, _Read | None] = {}
         self._observed_reads: set[str] = set()
+        # Observability labels are policy-defined tool names only. A
+        # caller-chosen tool name is untrusted text: emitting it would
+        # leak it into metrics keys, log lines and span attributes, and
+        # distinct unknown names would grow the metric buckets without
+        # bound. The audit log keeps the exact sanitised name; the
+        # observability surface buckets everything else as unknown_tool.
+        self._safe_tool_names = frozenset(
+            _safe_name(name, self.policy) for name in self.policy.tools
+        )
+        # Observability is observation only: it never changes a verdict.
+        # metrics=False keeps a gate working with no recording at all,
+        # and metrics_snapshot() on such a gate (or a fresh one) is zeros.
+        self._metrics = Metrics() if metrics else None
+        self._log_decisions = log_decisions
 
     def _read_source(self, tool: str, arguments: dict) -> str:
         if tool == "read_file":
@@ -531,7 +555,97 @@ class Gate:
             return "budget:max_cost"
         return None
 
+    def metrics_snapshot(self) -> dict:
+        """Counts (allow/deny/ask per tool) and latency percentiles.
+
+        A fresh gate, or a gate built with ``metrics=False``, returns
+        zeros: ``{"total": 0, "by_tool": {}, "latency_ms": {...}}``.
+        """
+        if self._metrics is None:
+            return Metrics().snapshot()
+        return self._metrics.snapshot()
+
+    def metrics_text(self) -> str:
+        """Plain-text rendering of :meth:`metrics_snapshot`."""
+        if self._metrics is None:
+            return Metrics().render_text()
+        return self._metrics.render_text()
+
     def evaluate(
+        self,
+        call: ToolCall | None = None,
+        *,
+        tool: str | None = None,
+        arguments: dict | None = None,
+        call_id: str | None = None,
+        agent_id: str | None = None,
+        timestamp: float | None = None,
+    ) -> Decision:
+        """Evaluate a call and observe the decision.
+
+        The verdict comes entirely from the base :meth:`_evaluate`
+        implementation, invoked explicitly so a subclass helper of the
+        same name cannot hijack it; this wrapper only observes the
+        decision. It records the metrics sample, emits the JSON
+        decision log line, and fills the optional OTel span. None of
+        that can change the verdict, and an observer failure (a
+        raising log handler, a broken tracer) never breaks evaluation:
+        the decision is returned anyway. A raised error (bad input,
+        duplicate id, audit failure) produces no decision, so nothing
+        is recorded for it.
+
+        ``latency_ms`` is core evaluation time: it excludes the
+        observers' own time (the log handler, the span), so it stays
+        comparable regardless of the logging sink. The OTel span's own
+        duration covers the full call including the observers.
+        """
+        start = time.perf_counter()
+        with tracing.decision_span() as span:
+            decision = Gate._evaluate(
+                self,
+                call,
+                tool=tool,
+                arguments=arguments,
+                call_id=call_id,
+                agent_id=agent_id,
+                timestamp=timestamp,
+            )
+            latency_ms = (time.perf_counter() - start) * 1000
+            tool_label = (
+                decision.tool
+                if decision.tool in self._safe_tool_names
+                else "unknown_tool"
+            )
+            try:
+                if self._metrics is not None:
+                    self._metrics.record(tool_label, decision.verdict, latency_ms)
+                if self._log_decisions:
+                    emit_decision(
+                        verdict=decision.verdict,
+                        tool=tool_label,
+                        reasons=decision.reasons,
+                        latency_ms=latency_ms,
+                        call_id=decision.call_id,
+                        risk_score=decision.risk_score,
+                    )
+                tracing.set_span_attributes(
+                    span,
+                    verdict=decision.verdict,
+                    tool=tool_label,
+                    latency_ms=latency_ms,
+                    risk_score=decision.risk_score,
+                )
+            except Exception:  # noqa: BLE001, S110
+                # Deliberate: observability is observation only. A
+                # failing metrics collector, log handler or tracer must
+                # never turn a decided call into an exception for the
+                # caller: the audit entry is already committed and the
+                # decision stands. The failure is swallowed, not
+                # retried. (Codex fix-round review, finding 4.)
+                pass
+        return decision
+
+    def _evaluate(
         self,
         call: ToolCall | None = None,
         *,
@@ -707,8 +821,25 @@ class Gate:
                             not in {t.casefold() for t in self.policy.restricted_tables}
                         )
                     )
+                    # Reason field names come from the schema only, like
+                    # the credential check: an undeclared (caller-chosen)
+                    # argument key is the fixed token "field", so a
+                    # caller key that is itself sensitive text (a phone
+                    # number used as a key) never reaches a reason code,
+                    # the audit log, or a decision log line.
+                    schema_props = (
+                        rule.args_schema.get("properties", {})
+                        if isinstance(rule.args_schema, Mapping)
+                        else {}
+                    )
+                    taint_field = tainted_keys[0] if tainted_keys else ""
                     taint_reason = (
-                        f"tainted_content:arguments.{_safe_component(tainted_keys[0])}"
+                        "tainted_content:arguments."
+                        + (
+                            _safe_component(taint_field)
+                            if taint_field in schema_props
+                            else "field"
+                        )
                         if tainted_keys
                         else None
                     )
