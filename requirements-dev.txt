@@ -1,3 +1,6 @@
 -r requirements.txt
 pytest==9.2.0
 ruff==0.17.6
+# Test-only: lets the live-span test in tests/test_observability.py run
+# in CI instead of skipping. The core has no OpenTelemetry dependency.
+opentelemetry-sdk==1.45.3

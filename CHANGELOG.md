@@ -45,6 +45,31 @@ until then.
 - External comparison against Microsoft Presidio on a shared 35-item
   corpus (`docs/PRESIDIO_COMPARISON.md`, `benchmark/presidio_compare.py`).
   Presidio is comparison-only and stays out of the core requirements.
+- Observability (`docs/OBSERVABILITY.md`): per-tool allow/deny/ask
+  counters and latency p50/p95/p99 (`agentgate/metrics.py`), one
+  structured JSON log line per decision (`agentgate/decision_log.py`,
+  never a raw secret), and optional OpenTelemetry spans
+  (`agentgate/tracing.py`, import-guarded; the core still has no new
+  dependency).
+- Public comparison against LLM Guard 0.3.16 and NeMo Guardrails
+  0.25.0 on the same 58 attacks + 34 benign cases
+  (`docs/COMPARISON.md`, evidence in `hidden_files/llm-guard-comparison/`
+  and `hidden_files/nemo-comparison/`): the gate blocks 58/58 with
+  0 benign denied, LLM Guard flags 13/58 and 17/34 benign, NeMo
+  local classifiers block 43/58 and 29/34 benign with a broad PII
+  label set (5/58 and 9/34 with a narrow one); NeMo's LLM rails need
+  a hosted model and were not run.
+- Drop-in integrations (`integrations/`, `docs/INTEGRATIONS.md`):
+  LangGraph middleware (`ToolNode(wrap_tool_call=...)`) and a
+  LangChain callback, both optional imports; the core still depends
+  only on PyYAML and jsonschema. The `integrations` package ships in
+  the wheel.
+- `CODE_OF_CONDUCT.md` (Contributor Covenant v2.1) and seven
+  good-first-issue drafts (`docs/good-first-issues.md`, not yet
+  published on GitHub).
+- OSS-Fuzz integration files (`hidden_files/oss-fuzz/`: fuzz target,
+  Dockerfile, build script, project draft); the application has not
+  been submitted.
 
 ### Changed
 
