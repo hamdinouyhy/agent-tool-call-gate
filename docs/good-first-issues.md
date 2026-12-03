@@ -1,19 +1,20 @@
 # Good-first-issue drafts (not published)
 
-Status: DRAFTS ONLY. None of these issues has been created on GitHub.
-Creating them needs the maintainer's approval. Each draft was checked
-against the real repository on 3 Dec 2026 (branch
-`feat/phase-6-next-level`, 622 tests collected) so the problem it
-describes is real. Do not edit `eval/`, any benchmark or fuzz case, or
-any expected outcome while working on these.
+Status: PUBLISHED 3 Dec 2026 as GitHub issues #1-#7 on
+waseem1302-x/agent-tool-call-gate, all labelled "good first issue".
+Each draft was double-verified against main `19ba24e` (700 tests
+collected) before creation; two drafts were corrected in the
+re-verification (issue 1: 622 -> 700 tests; issue 2: CI lint scope now
+includes `integrations`). Do not edit `eval/`, any benchmark or fuzz
+case, or any expected outcome while working on these.
 
 ---
 
 ## 1. Fix the stale "600-test suite" claim in README.md
 
 **Problem:** `README.md` says "pytest runs the 600-test suite", but the
-suite has grown: `pytest --collect-only -q` collects 622 tests on this
-branch. The number in the README is a live claim, not a dated record,
+suite has grown: `pytest --collect-only -q` collects 700 tests on main
+(`19ba24e`, verified 3 Dec 2026). The number in the README is a live claim, not a dated record,
 so it is now wrong. (`CHANGELOG.md` also says "600 tests", but that
 line is a dated record of a past run, so leave it alone.)
 
@@ -33,13 +34,13 @@ line is a dated record of a past run, so leave it alone.)
 ## 2. Align the CI lint scope with CONTRIBUTING.md
 
 **Problem:** `.github/workflows/ci.yml` runs
-`ruff check agentgate tests fuzz`, but `CONTRIBUTING.md` tells
+`ruff check agentgate tests fuzz integrations`, but `CONTRIBUTING.md` tells
 contributors to run `ruff check agentgate tests demo mcp_server`.
 The two scopes disagree: a contributor following the guide lints
-`demo/` and `mcp_server/`, CI does not, and CI lints `fuzz/`, which
-the guide never mentions. Ruff currently passes on all four
-directories (`agentgate`, `tests`, `demo`, `mcp_server`), so aligning
-them costs nothing.
+`demo/` and `mcp_server/`, CI does not, and CI lints `fuzz/` and
+`integrations/`, which the guide never mentions. Ruff currently passes on all
+six directories (`agentgate`, `tests`, `demo`, `mcp_server`, `fuzz`,
+`integrations`), so aligning them costs nothing.
 
 **Files involved:** `.github/workflows/ci.yml`, `CONTRIBUTING.md`.
 
@@ -48,7 +49,7 @@ them costs nothing.
 - The CI lint step and the CONTRIBUTING.md lint command cover the
   same directories (either both add the missing ones, or both settle
   on one list, with the choice stated in the PR description).
-- `ruff check agentgate tests demo mcp_server fuzz` passes locally
+- `ruff check agentgate tests demo mcp_server fuzz integrations` passes locally
   and in CI.
 - If the lint scope changes, extend `tests/test_ci_workflow.py`
   (which already pins the CI install step) with an assertion that
