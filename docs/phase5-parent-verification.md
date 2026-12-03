@@ -510,3 +510,101 @@ repeats of pairs already checked.
 
 **Merge decision: APPROVED.** Merged to main and pushed; remote CI to
 confirm green.
+
+## Phase 6 speed, item 2 (3 Dec 2026, branch `feat/phase-6-next-level`)
+
+Post-observability baseline, clean `:memory:` DB, 1000-case mixed loop,
+gates rotated every 100 calls, 3 timed runs: **3.681 ms/call median**
+(3.716 / 3.681 / 3.678), verdicts allow 472 / deny 404 / ask 124.
+File-backed on this VM stays disk-bound: p50 47.6 ms, p95 77.0, p99 93.4
+(the same 3 timing tests fail on main here; CI is the arbiter).
+Profile top cumulative (cProfile, 11.6 s): `has_pattern` 2.66M calls /
+4.83 s, `_redact_string` 4.25 s, `_safe_name`/`sanitise` 3.39 s for
+3,110 calls, `scan_variants` builds only 4,316 (cache hits elsewhere).
+
+### Per-evaluate memo: BUILT, MEASURED, REVERTED
+
+The "next lever" from the CI latency round: share match results across
+score / credential-match / redact within one `evaluate()`, so the same
+(pattern, text) pair is not re-checked three times. Fail-first probe on
+the unfixed code: one small `send_email` evaluate paid 4,164 uncached
+`has_pattern` calls for 2,482 distinct pairs (1,682 repeats, 40%);
+over the first 200 mixed cases, 43.3% of `has_pattern` calls were
+repeats of a pair already checked in the same evaluate. The memo was
+implemented behind that fail-first test (key `(id(pattern), text)`,
+deliberately not the frozen Pattern dataclass, per the CI latency
+round's finding that dataclass-key hashing cost more than the checks
+it saved), threaded through `score`, `_credential_match` and `redact`.
+It worked as designed: uncached calls fell 4,164 to 2,527 and repeats
+1,682 to 63 (the 63 were `Gate.__init__` re-sanitising the tool name,
+out of the per-evaluate scope).
+
+**But it made the gate slower, so it was reverted in full (code and
+test, tree left clean).** Same method, same VM, back-to-back A/B:
+baseline median **3.660 ms/call** (3.657 / 3.660 / 3.730), memo median
+**3.954 ms/call** (4.068 / 3.946 / 3.954), and 4.073 on the first
+memo run — about 8% slower, verdicts unchanged (472 / 404 / 124).
+Why: most repeated pairs fail the cheap prefilter (`literal in text`)
+without ever reaching a regex, so the memo's per-call tuple-key +
+dict-lookup overhead exceeds the prefilter cost it saves. Only about
+20% of `has_pattern` calls reach a regex search (534k searches vs
+2.73M prefilter checks in the profile), so the ceiling for any memo
+of this shape is roughly 1% — far below the 10% keep-bar. Same trap
+as the CI latency round's all-lengths cache. The numbers above are
+the record; do not re-try this lever without a design that avoids
+per-call overhead on prefilter-failing pairs.
+
+### Small safe issue kept: repeated identifier sanitising
+
+Profile showed `_safe_name` / `sanitise` at 3.39 s cumulative for 3,110
+calls: every evaluate re-sanitised the agent id and the tool name
+(about 43 us each in a tight-loop micro-benchmark; the call id, about
+250 us for a uuid, is a fresh string every time and cannot be cached).
+Fail-first tests pin the fix: a known tool name is sanitised 0 times
+across two evaluates (precomputed once in `Gate.__init__`, unknown
+names still sanitised fresh every time, never cached), and a repeated
+agent id is sanitised exactly once (only the most recent agent is
+remembered, one raw id retained, dies with the gate). Both are pure
+memoisation of a pure function over the same inputs, so the values are
+identical by construction; no detection input changes. Measured on a
+focused bench (3,000 identical `send_email` evaluates, 3 runs each):
+with the fix 2.764 / 2.767 / 2.710 ms/call (median 2.764), baseline
+2.847 / 2.811 / 2.787 (median 2.811) — about 47 us/call, 1.7%, a
+consistent win on every run. On the mixed loop it is inside VM noise
+(7-run medians 3.798 with vs 3.750 baseline), so the honest claim is
+the focused bench plus the directly counted avoided passes, not a
+mixed-loop win.
+
+### Sweep: no TODO / FIXME / XXX anywhere
+
+`grep` over `agentgate/`, `tests/`, `integrations/`, `mcp_server/`,
+`demo/` finds none. Remaining profile items were NOT changed, only
+proposed (see handback): the uuid `_safe_name` cost (~250 us/call,
+skipping it would miss encoded credentials in ids — a security
+semantic, not a safe fix), the repeated `text.lower()` inside
+`prefilter_passes` for the four IGNORECASE patterns (ceiling about
+1%), and the double serialisation in `_valid_arguments` (below the
+profile's top 30, unmeasured).
+
+### Detection-touch rule: fuzzer NOT re-run, run 17 stands
+
+The only kept code change is pure memoisation of identifier
+sanitising in `gate.py` (`_safe_tools` map, most-recent-agent cache):
+it touches no detection module (matching, redaction, taint, scoring,
+decode) and no detection input — score, credential-match, redact and
+taint receive identical values. Per the CI latency fix precedent
+(pure memoisation, run 17 stands), no full fuzzer re-run. Verdicts
+are re-proved instead by the 1000-case loop counts (472 / 404 / 124
+on every profile run) and the benchmark re-run below.
+
+### Final verification (after the kept fix)
+
+- **Full suite: 664 passed, 3 failed in 623.51 s**, ruff clean. The
+  3 failures are the same 3 timing tests that fail identically on
+  main on this VM (file-backed latency p50 43.5 ms vs 5 ms bound,
+  long-string, email windowing); 0 verdict failures. The 2 new
+  tests are in `tests/test_perf_cache.py`.
+- **Benchmark re-run: 0/58 leaks, 0/34 benign denied, 0 expected
+  mismatches, $0** (attacks asked 6/58, benign asked 11/34,
+  disguised denies 8; latency numbers are the slow disk, as before).
+  New run record appended to `benchmark/results.json` (20 runs).

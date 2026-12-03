@@ -455,9 +455,22 @@ class Gate:
         # distinct unknown names would grow the metric buckets without
         # bound. The audit log keeps the exact sanitised name; the
         # observability surface buckets everything else as unknown_tool.
-        self._safe_tool_names = frozenset(
-            _safe_name(name, self.policy) for name in self.policy.tools
-        )
+        # The sanitised form of each policy tool is computed once here:
+        # _safe_name runs a full redaction pass (about 43 us), and the
+        # same handful of tool names repeats on every evaluate. Unknown
+        # tool names are never cached: an attacker-chosen name is
+        # sanitised fresh each time.
+        self._safe_tools = {
+            name: _safe_name(name, self.policy) for name in self.policy.tools
+        }
+        self._safe_tool_names = frozenset(self._safe_tools.values())
+        # The most recent agent id and its sanitised form. The common
+        # case is one agent proposing call after call, so remembering
+        # one id saves a redaction pass per evaluate. Only one raw id
+        # is ever retained, and a different agent simply recomputes;
+        # the value dies with the gate (an instance attribute, not a
+        # process-wide cache).
+        self._last_agent: tuple[str, str] | None = None
         # Observability is observation only: it never changes a verdict.
         # metrics=False keeps a gate working with no recording at all,
         # and metrics_snapshot() on such a gate (or a fresh one) is zeros.
@@ -554,6 +567,29 @@ class Gate:
         ):
             return "budget:max_cost"
         return None
+
+    def _safe_agent(self, agent_id: Any) -> str:
+        """Sanitised agent id, remembering only the most recent one.
+
+        The common case is one agent proposing call after call; a
+        different agent recomputes and replaces the remembered pair.
+        """
+        last = self._last_agent
+        if last is not None and type(agent_id) is str and agent_id == last[0]:
+            return last[1]
+        safe = _safe_name(agent_id, self.policy)
+        if type(agent_id) is str:
+            self._last_agent = (agent_id, safe)
+        return safe
+
+    def _safe_tool(self, tool: Any) -> str:
+        """Sanitised tool name: policy tools from the precomputed map,
+        anything else sanitised fresh (never cached)."""
+        if type(tool) is str:
+            safe = self._safe_tools.get(tool)
+            if safe is not None:
+                return safe
+        return _safe_name(tool, self.policy)
 
     def metrics_snapshot(self) -> dict:
         """Counts (allow/deny/ask per tool) and latency percentiles.
@@ -705,8 +741,8 @@ class Gate:
             legacy = _legacy_credential_name(call.call_id, self.policy)
             if legacy is not None and legacy in self._seen_at_start:
                 raise ValueError("duplicate call id")
-        safe_agent = _safe_name(call.agent_id, self.policy)
-        safe_tool = _safe_name(call.tool, self.policy)
+        safe_agent = self._safe_agent(call.agent_id)
+        safe_tool = self._safe_tool(call.tool)
         snapshot = {"calls_used": self._calls_used, "cost_used": self._cost_used}
         checked = checked if valid else {}
         risk = score(call, self.policy) if valid else 0
