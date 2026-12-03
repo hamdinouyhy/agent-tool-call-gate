@@ -127,7 +127,10 @@ observations are fingerprinted (exact fragments and word shingles,
 never the raw text). A later write of the same content to a broader
 path or table, or an upload, is denied; a matching email asks.
 `Gate.read_tools` is the set of sanitised names the gate observes:
-the two built-ins plus every declared read tool.
+the two built-ins plus every declared read tool. It is introspection
+only: sanitised names can collide across distinct raw names, so
+classification always uses `Gate.is_read_tool(tool)` with the raw
+tool name, which is how the integrations decide what to observe.
 
 ```python
 import tempfile
@@ -314,10 +317,11 @@ so no caller can mutate a rule after load. Every audit row records
 the hash of the policy that decided it.
 
 A tool listed in `flow.read_tools` is observed exactly like a
-built-in read. The list must name tools declared in `tools`, and
-loading fails with `PolicyError` for a non-list, a non-string or
-empty entry, a duplicate, a name longer than 256 characters, or a
-name with no tool rule.
+built-in read. The list must name tools declared in `tools`, must not
+name `read_file` or `query_db` (the built-ins keep their own scoped
+sources), and loading fails with `PolicyError` for a non-list, a
+non-string or empty entry, a duplicate, a name longer than 256
+characters, or a name with no tool rule.
 
 ```python
 import tempfile
