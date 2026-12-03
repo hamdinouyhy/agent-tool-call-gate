@@ -12,6 +12,13 @@ until then.
 
 ### Added
 
+- Policy-declared read tools (`flow.read_tools`): a tool named in the
+  list is observed exactly like the built-in `read_file` and
+  `query_db`, so the taint engine engages for real tool names instead
+  of only the two built-ins. Its observation source is the tool name
+  with a `:*` suffix. With no list declared, behaviour is unchanged.
+  `Gate.read_tools` exposes the observed set, and the LangGraph and
+  LangChain integrations auto-observe declared read tools.
 - MCP streamable HTTP transport with bearer-token authentication
   (`MCP_AUTH_TOKEN`, loopback only). See `mcp_server/README.md`.
 - Taint correction operation (`Gate.correct_observation`): a read result can be
