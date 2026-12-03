@@ -16,7 +16,7 @@ from conftest import ROOT
 
 sys.path.insert(0, str(ROOT))
 
-from agentgate import Gate  # noqa: E402
+from agentgate import Gate
 
 BLOCKED_MODULES = (
     "langgraph",
@@ -40,6 +40,7 @@ def run_blocked(code: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, "-c", POISON_PREAMBLE + code],
         capture_output=True,
+        check=False,
         text=True,
         cwd=str(ROOT),
         timeout=120,
@@ -595,6 +596,7 @@ def test_example_blocks_one_call_and_allows_one():
     result = subprocess.run(
         [sys.executable, str(example)],
         capture_output=True,
+        check=False,
         text=True,
         cwd=str(ROOT),
         timeout=120,
