@@ -364,6 +364,67 @@ def test_wrapper_observes_allowed_read_so_taint_flows(restricted_gate):
     assert "taint" in result.content.lower()
 
 
+@pytest.fixture
+def declared_read_gate(tmp_path, policy_factory):
+    def configure(policy):
+        policy["flow"]["restricted_prefixes"] = ["/home/agent/private/"]
+        policy["flow"]["read_tools"] = ["get_notes"]
+        policy["tools"]["get_notes"] = {
+            "action": "allow",
+            "description": "Fetch notes by topic.",
+            "cost": 0,
+            "sensitivity": 0,
+            "args_schema": {
+                "type": "object",
+                "properties": {"topic": {"type": "string"}},
+                "required": ["topic"],
+                "additionalProperties": False,
+            },
+        }
+        policy["tools"]["write_file"]["allowlist"]["path"] = [
+            "/tmp/notes.txt",
+            "/home/agent/docs/plan.md",
+        ]
+
+    g = Gate(policy_factory(configure), tmp_path / "gate.db")
+    try:
+        yield g
+    finally:
+        g.close()
+
+
+def test_wrapper_observes_declared_read_tool_so_taint_flows(declared_read_gate):
+    _require("langchain_core")
+    from langchain_core.messages import ToolMessage
+
+    import integrations
+
+    secret = "The vault combination is 4815162342, do not share it."
+    wrapper = integrations.gate_wrap_tool_call(declared_read_gate)
+
+    def execute(request):
+        if request.tool_call["name"] == "get_notes":
+            return ToolMessage(
+                content=secret, tool_call_id=request.tool_call["id"], status="success"
+            )
+        raise AssertionError("write must not execute")
+
+    wrapper(
+        make_request("get_notes", {"topic": "quarterly"}, call_id="call-r1"),
+        execute,
+    )
+    result = wrapper(
+        make_request(
+            "write_file",
+            {"path": "/tmp/notes.txt", "content": secret},
+            call_id="call-w1",
+        ),
+        execute,
+    )
+    assert result.status == "error"
+    assert "taint" in result.content.lower()
+
+
 def test_async_wrapper_allows_and_denies(gate):
     _require("langchain_core")
     from langchain_core.messages import ToolMessage
@@ -577,6 +638,31 @@ def test_callback_observes_allowed_read_so_taint_flows(restricted_gate):
         {"path": "/home/agent/private/brief.txt"}, config={"callbacks": [handler]}
     )
     decision = restricted_gate.evaluate(
+        tool="write_file",
+        arguments={"path": "/tmp/notes.txt", "content": secret},
+        call_id="call-cb-w1",
+        agent_id="langchain",
+    )
+    assert decision.verdict == "deny"
+    assert any("tainted_content" in reason for reason in decision.reasons)
+
+
+def test_callback_observes_declared_read_tool_so_taint_flows(declared_read_gate):
+    _require("langchain_core")
+    from langchain_core.tools import tool
+
+    import integrations
+
+    secret = "The vault combination is 4815162342, do not share it."
+
+    @tool
+    def get_notes(topic: str) -> str:
+        """Fetch notes by topic."""
+        return secret
+
+    handler = integrations.GateCallbackHandler(declared_read_gate)
+    get_notes.invoke({"topic": "quarterly"}, config={"callbacks": [handler]})
+    decision = declared_read_gate.evaluate(
         tool="write_file",
         arguments={"path": "/tmp/notes.txt", "content": secret},
         call_id="call-cb-w1",

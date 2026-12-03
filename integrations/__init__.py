@@ -103,7 +103,7 @@ def _extract_text(content) -> str | None:
 
 
 def _observe(gate, lock, decision, result: str) -> None:
-    if decision.tool in {"read_file", "query_db"}:
+    if decision.tool in gate.read_tools:
         with lock:
             try:
                 gate.observe(decision.call_id, result)

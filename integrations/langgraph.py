@@ -66,7 +66,7 @@ def _read_result(gate, lock, result, message_type, decision):
     if text is not None:
         _observe(gate, lock, decision, text)
         return result
-    if decision.tool in {"read_file", "query_db"}:
+    if decision.tool in gate.read_tools:
         return message_type(
             content="Gate withheld an unobservable read result",
             tool_call_id=result.tool_call_id,

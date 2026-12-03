@@ -104,7 +104,7 @@ def _make_handler_class():
                     raise GateApprovalRequiredError(decision)
             elif decision.verdict != "allow":
                 raise GateBlockedError(decision)
-            if decision.tool in {"read_file", "query_db"}:
+            if decision.tool in self.gate.read_tools:
                 with self._lock:
                     self._reads[str(run_id)] = decision
                     while len(self._reads) > _MAX_PENDING_READS:
